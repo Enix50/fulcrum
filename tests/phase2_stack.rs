@@ -25,7 +25,7 @@ fn add_box(
         linear_velocity: Vec3::zero(),
         angular_velocity: Vec3::zero(),
         mass: Fixed::from_f64(mass),
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(half)))),
+        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(half))).into()),
         ..Default::default()
     })
 }
@@ -38,7 +38,7 @@ fn make_stack(count: usize) -> (PhysicsSystem, Vec<BodyId>) {
         Fixed::from_int(6),
         Fixed::from_f64(0.5),
         Fixed::from_int(6),
-    )));
+    )).into());
     let mut ids = Vec::new();
     for i in 0..count {
         ids.push(add_box(&mut world, MotionType::Dynamic, i as f64, 0.5, 1.0));
@@ -91,7 +91,7 @@ fn add_pyramid(world: &mut PhysicsSystem) -> Vec<(BodyId, f64, f64)> {
         Fixed::from_int(12),
         Fixed::from_f64(0.5),
         Fixed::from_int(12),
-    )));
+    )).into());
     let mut out = Vec::new();
     for row in 0..10 {
         let count = 10 - row;
@@ -102,7 +102,7 @@ fn add_pyramid(world: &mut PhysicsSystem) -> Vec<(BodyId, f64, f64)> {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(y), Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5)))),
+                shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
                 ..Default::default()
             });
             out.push((id, x, y));
@@ -147,13 +147,13 @@ fn restitution_bounces_above_threshold() {
         Fixed::from_int(6),
         Fixed::from_f64(0.5),
         Fixed::from_int(6),
-    )));
+    )).into());
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, Fixed::ONE, Fixed::ZERO),
         linear_velocity: Vec3::new(Fixed::ZERO, Fixed::from_int(-2), Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5)))),
+        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
         ..Default::default()
     });
 
@@ -176,13 +176,13 @@ fn friction_stops_horizontal_slide() {
         Fixed::from_int(6),
         Fixed::from_f64(0.5),
         Fixed::from_int(6),
-    )));
+    )).into());
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::zero(),
         linear_velocity: Vec3::new(Fixed::from_int(2), Fixed::ZERO, Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5)))),
+        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
         ..Default::default()
     });
 

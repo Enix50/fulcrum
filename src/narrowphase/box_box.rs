@@ -8,6 +8,7 @@
 
 use crate::body::Body;
 use crate::narrowphase::manifold::{ContactManifold, ContactPoint};
+use crate::shapes::Shape;
 use crate::prim::Fixed;
 use crate::vec3::Vec3;
 
@@ -26,8 +27,9 @@ impl OrBox {
     fn from_body(body: &Body) -> Self {
         let q = body.rotation;
         let half = match body.shape {
-            Some(shape) => shape.half_extents,
-            None => body.local_bounds.extent() * Fixed::HALF,
+            Some(Shape::Box(shape)) => shape.half_extents,
+            // Запасной путь Фазы 1: без формы считаем half из локальных bounds.
+            _ => body.local_bounds.extent() * Fixed::HALF,
         };
         Self {
             center: body.position,

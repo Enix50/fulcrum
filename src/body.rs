@@ -13,7 +13,7 @@ use crate::hash::StableHash;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
-use crate::shapes::BoxShape;
+use crate::shapes::Shape;
 use crate::vec3::Vec3;
 
 /// Максимум тел: 2^24 (как Jolt cMaxBodies).
@@ -102,7 +102,7 @@ pub struct BodyCreationSettings {
 	/// Запасные bounds, если форма не задана.
 	pub bounds: AABox,
 	/// Форма тела: если Some, bounds и инерция берутся из неё (Jolt: Settings → Shape).
-	pub shape: Option<BoxShape>,
+	pub shape: Option<Shape>,
 	pub object_layer: u16,
 }
 
@@ -256,8 +256,8 @@ pub struct Body {
 	pub id: BodyId,
 	pub motion_type: MotionType,
 	pub object_layer: u16,
-	/// Форма (пока только box). Статичные данные, в хеш состояния не входят.
-	pub shape: Option<BoxShape>,
+	/// Форма (box/sphere/plane). Статичные данные, в хеш состояния не входят.
+	pub shape: Option<Shape>,
 	/// Позиция центра масс (v0: совпадает с origin).
 	/// TODO(phase5): OffsetCenterOfMassShape разводит COM и origin.
 	pub position: Vec3,
@@ -276,6 +276,10 @@ impl Body {
 	pub fn new(id: BodyId, settings: &BodyCreationSettings) -> Self {
 		debug_assert!((settings.rotation.length_squared() - Fixed::ONE).abs() <= Fixed::from_int(4), "Body::new: rotation не единичный");
 		let dynamic = settings.motion_type == MotionType::Dynamic && settings.mass > Fixed::ZERO;
+		debug_assert!(
+			!dynamic || !matches!(settings.shape, Some(Shape::Plane(_))),
+			"Body::new: plane не может быть динамическим (JPH MustBeStatic)"
+		);
 		let local_bounds = match settings.shape {
 			Some(shape) => shape.local_bounds(),
 			None => settings.bounds,

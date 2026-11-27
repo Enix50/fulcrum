@@ -1,9 +1,13 @@
-//! Формы коллизий (аналог JPH Collision/Shape). Пока только box — первый
-//! частный случай, из которого вырастут общие `Shape`/`CollideShape`.
-//!
-//! TODO(phase4): `Shape` как trait-object с `get_support`, `get_local_bounds`,
-//! `get_world_bounds`, `get_mass_properties` — когда появится вторая форма.
+//! Формы коллизий (аналог JPH Collision/Shape): box, sphere, plane.
+//! Общий `Shape` — перечисление трёх частных случаев; диспетчер par kinds живёт
+//! в narrowphase. TODO(phase4): заменить перечисление на общий ConvexObject.
 
 pub mod box_shape;
+pub mod plane_shape;
+pub mod shape;
+pub mod sphere_shape;
 
 pub use box_shape::BoxShape;
+pub use plane_shape::PlaneShape;
+pub use shape::{Shape, ShapeType};
+pub use sphere_shape::SphereShape;

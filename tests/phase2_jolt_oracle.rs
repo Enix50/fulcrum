@@ -30,7 +30,7 @@ fn falling_box(with_ground: bool) -> (PhysicsSystem, fulcrum::BodyId) {
                 Fixed::from_int(6),
                 Fixed::from_f64(0.5),
                 Fixed::from_int(6),
-            ))),
+            )).into()),
             ..Default::default()
         });
         let _ = ground;
@@ -38,7 +38,7 @@ fn falling_box(with_ground: bool) -> (PhysicsSystem, fulcrum::BodyId) {
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, Fixed::ONE, Fixed::ZERO),
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5)))),
+        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
         ..Default::default()
     });
     (world, id)

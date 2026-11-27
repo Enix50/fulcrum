@@ -11,7 +11,7 @@ fn make_box(id: u32, pos: Vec3, half: Vec3, rotation: Quat) -> Body {
             motion_type: MotionType::Static,
             position: pos,
             rotation,
-            shape: Some(BoxShape::new(half)),
+            shape: Some(BoxShape::new(half).into()),
             ..Default::default()
         },
     )
