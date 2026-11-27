@@ -13,6 +13,7 @@ use crate::hash::StableHash;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
+use crate::shapes::BoxShape;
 use crate::vec3::Vec3;
 
 /// Максимум тел: 2^24 (как Jolt cMaxBodies).
@@ -98,9 +99,10 @@ pub struct BodyCreationSettings {
 	pub angular_velocity: Vec3,
 	/// Масса динамического тела; <= 0 -> трактуем как static (политика Jolt).
 	pub mass: Fixed,
-	/// Мировые bounds до первого перемещения.
-	/// TODO(phase2): заменить на shape: ShapeSettings -> Shape (BoundsProvider).
+	/// Запасные bounds, если форма не задана.
 	pub bounds: AABox,
+	/// Форма тела: если Some, bounds и инерция берутся из неё (Jolt: Settings → Shape).
+	pub shape: Option<BoxShape>,
 	pub object_layer: u16,
 }
 
@@ -114,6 +116,7 @@ impl Default for BodyCreationSettings {
 			angular_velocity: Vec3::zero(),
 			mass: Fixed::ONE,
 			bounds: AABox::zero(),
+			shape: None,
 			object_layer: 0,
 		}
 	}
@@ -140,6 +143,8 @@ pub struct Body {
 	pub id: BodyId,
 	pub motion_type: MotionType,
 	pub object_layer: u16,
+	/// Форма (пока только box). Статичные данные, в хеш состояния не входят.
+	pub shape: Option<BoxShape>,
 	/// Позиция центра масс (v0: совпадает с origin).
 	/// TODO(phase5): OffsetCenterOfMassShape разводит COM и origin.
 	pub position: Vec3,
@@ -158,24 +163,34 @@ impl Body {
 	pub fn new(id: BodyId, settings: &BodyCreationSettings) -> Self {
 		debug_assert!((settings.rotation.length_squared() - Fixed::ONE).abs() <= Fixed::from_int(4), "Body::new: rotation не единичный");
 		let dynamic = settings.motion_type == MotionType::Dynamic && settings.mass > Fixed::ZERO;
+		let local_bounds = match settings.shape {
+			Some(shape) => shape.local_bounds(),
+			None => settings.bounds,
+		};
+		let world_bounds = match settings.shape {
+			Some(shape) => shape.world_bounds(settings.position, settings.rotation),
+			None => local_bounds.translated(settings.position),
+		};
 		let motion = dynamic.then(|| {
 			let inverse_mass = Fixed::ONE / settings.mass;
-			// Инерция — приближение параллелепипеда из bounds.
-			// TODO(phase2): per-shape MassProperties (Jolt Shape::GetMassProperties).
-			let e = settings.bounds.extent();
-			let ex2 = e.x * e.x;
-			let ey2 = e.y * e.y;
-			let ez2 = e.z * e.z;
-			let twelve = Fixed::from_int(12);
+			let inverse_inertia = match settings.shape {
+				Some(shape) => shape.inverse_inertia(settings.mass),
+				None => {
+					// Запасной путь без формы: инерция по bounds (Фаза 1).
+					let e = settings.bounds.extent();
+					let twelve = Fixed::from_int(12);
+					Vec3::new(
+						inverse_mass * twelve / (e.y * e.y + e.z * e.z).max(Fixed::EPSILON),
+						inverse_mass * twelve / (e.x * e.x + e.z * e.z).max(Fixed::EPSILON),
+						inverse_mass * twelve / (e.x * e.x + e.y * e.y).max(Fixed::EPSILON),
+					)
+				}
+			};
 			MotionProperties {
 				linear_velocity: settings.linear_velocity,
 				angular_velocity: settings.angular_velocity,
 				inverse_mass,
-				inverse_inertia: Vec3::new(
-					(Fixed::ONE / settings.mass) * twelve / (ey2 + ez2).max(Fixed::EPSILON),
-					(Fixed::ONE / settings.mass) * twelve / (ex2 + ez2).max(Fixed::EPSILON),
-					(Fixed::ONE / settings.mass) * twelve / (ex2 + ey2).max(Fixed::EPSILON),
-				),
+				inverse_inertia,
 				linear_damping: Fixed::from_f64(0.05),
 				angular_damping: Fixed::from_f64(0.05),
 				sleep_timer: Fixed::ZERO,
@@ -185,10 +200,11 @@ impl Body {
 			id,
 			motion_type: settings.motion_type,
 			object_layer: settings.object_layer,
+			shape: settings.shape,
 			position: settings.position,
 			rotation: settings.rotation,
-			local_bounds: settings.bounds,
-			world_bounds: settings.bounds.translated(settings.position),
+			local_bounds,
+			world_bounds,
 			motion,
 			is_active: dynamic,
 		}
@@ -209,11 +225,12 @@ impl Body {
 		self.motion_type == MotionType::Kinematic
 	}
 
-	/// Локальные bounds, перенесённые в мир. Без поворота bounds (TODO(phase2)
-	/// через 8 углов: Jolt AABox::Transformed).
+	/// Мировые bounds из формы (8 углов) или из запасных локальных bounds.
 	pub fn compute_world_bounds(&self) -> AABox {
-		// TODO(phase2): center of mass offset влияет на bounds.
-		self.local_bounds.translated(self.position)
+		match self.shape {
+			Some(shape) => shape.world_bounds(self.position, self.rotation),
+			None => self.local_bounds.translated(self.position),
+		}
 	}
 }
 

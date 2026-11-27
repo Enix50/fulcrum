@@ -14,6 +14,7 @@
 - baseline: зафиксированы база Фазы 0/1, план, тесты и конфигурация.
 - точные `mul/div/mul_add` Q64/Q32 считают переполнение в release; убраны `pub(crate)`, закрыт `BodyId`, добавлен `tools/gen_trig_table.py`.
 - `StableHash` дополнен (`Mat44`, `AABox`, `world_bounds` в `Body`); локальные bounds перенесены в `Body`, запечён `FALLING_GOLDEN`.
+- Фаза 2: добавлен `BoxShape` (support, локальные/мировые bounds, инерция) и подключён к `Body`; golden-хеши не сдвинулись.
 
 ---
 
