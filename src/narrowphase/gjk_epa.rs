@@ -34,13 +34,12 @@ fn world_support(body: &Body, dir: Vec3) -> Vec3 {
     body.rotation.rotate_vec3(local) + body.position
 }
 
-/// Опорная точка разности Минковского плюс сами точки A и B. Пара точек
-/// нужна для барицентрик: из вершин грани получается контакт на поверхностях
-/// обеих форм, а не произвольный угол box при нулевой компоненте dir.
+/// Опорная точка разности Минковского плюс соответствующая точка B.
+/// `pb` — support B по −n, то есть точка на поверхности B, обращённой к A;
+/// она становится контактом general-пути.
 #[derive(Clone, Copy)]
 struct SupportPoint {
     p: Vec3,
-    pa: Vec3,
     pb: Vec3,
 }
 
@@ -48,7 +47,7 @@ struct SupportPoint {
 fn support_pair(a: &Body, b: &Body, dir: Vec3) -> SupportPoint {
     let pa = world_support(a, dir);
     let pb = world_support(b, -dir);
-    SupportPoint { p: pa - pb, pa, pb }
+    SupportPoint { p: pa - pb, pb }
 }
 
 /// Набор направлений, покрывающий все октанты: оси + пространственные
@@ -298,15 +297,16 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
     if depth <= Fixed::ZERO {
         return None;
     }
+    // Точка контакта лежит на поверхности B, обращённой к A: `pb` — это
+    // support B по −n. Середина между pa и pb уходит внутрь обоих тел и даёт
+    // неверные рычаги момента, из-за которых угловые контакты «выбрасывают».
     let point = if let Some(s) = refined_support {
-        (s.pa + s.pb) * Fixed::HALF
+        s.pb
     } else {
         // Блицентрики грани разности дают те же веса для точек на поверхностях
         // A и B: не берём произвольный угол box при нулевой компоненте dir.
         let w = Fixed::ONE - face.u - face.v;
-        let pa = points[face.i].pa * w + points[face.j].pa * face.u + points[face.k].pa * face.v;
-        let pb = points[face.i].pb * w + points[face.j].pb * face.u + points[face.k].pb * face.v;
-        (pa + pb) * Fixed::HALF
+        points[face.i].pb * w + points[face.j].pb * face.u + points[face.k].pb * face.v
     };
     Some((n, depth, point))
 }
@@ -371,10 +371,20 @@ mod tests {
         let direct = convex_convex_manifold(&a, &b).expect("контакт");
         let reverse = convex_convex_manifold(&b, &a).expect("контакт");
         assert_eq!(reverse.normal, -direct.normal);
-        assert_eq!(reverse.points, direct.points);
+        // Точка теперь лежит на поверхности второго тела: при swap она
+        // переезжает на другую поверхность ровно на глубину проникновения.
+        assert_eq!(reverse.points[0].penetration, direct.points[0].penetration);
+        assert_eq!(
+            reverse.points[0].position - direct.points[0].position,
+            Vec3::axis_y() * (Fixed::ONE + Fixed::ONE - Fixed::from_f64(1.5))
+        );
         // Обёртка диспетчера возвращает нормаль от первого аргумента ко второму.
         let wrapper = convex_convex_swapped(&a, &b).expect("контакт");
         assert_eq!(wrapper.normal, direct.normal);
+        // swap-обёртка сохраняет точку из прямого вызова (b, a) — на поверхности
+        // первого аргумента исходной пары. Главное, что это точка на поверхности,
+        // а не середина между телами.
+        assert_eq!(wrapper.points, reverse.points);
     }
 
     #[test]

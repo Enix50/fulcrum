@@ -3,9 +3,10 @@
 //! Проверяем грани, support, ray cast и посадку на плоскость без виртуального окна.
 
 use fulcrum::{
-	BodyCreationSettings, BodyId, ClosestHitCollector, ConvexHullShape, MotionType, PhysicsSystem,
-	PlaneShape, Quat, Ray, Shape, Vec3,
+	Body, BodyCreationSettings, BodyId, ClosestHitCollector, ConvexHullShape, MotionType,
+	PhysicsSystem, PlaneShape, Quat, Ray, Shape, SphereShape, Vec3,
 };
+use fulcrum::convex_convex_manifold;
 use fulcrum::Fixed;
 
 fn tetra() -> ConvexHullShape {
@@ -90,4 +91,74 @@ fn tetra_rests_on_plane_without_falling_through() {
 	let (y2, hash2) = settle_once();
 	assert_eq!(y, y2);
 	assert_eq!(hash, hash2);
+}
+
+/// Контакт general-пути обязан лежать на поверхности тела, а не посередине
+/// между опорными точками: середина даёт неверные рычаги и «выбрасывает» тела
+/// при угловых столкновениях.
+#[test]
+fn sphere_hull_contact_lies_on_sphere_surface() {
+	let center = Vec3::new(Fixed::ZERO, Fixed::from_int(2), Fixed::ZERO);
+	let hull = Body::new(
+		BodyId::new(0, 0),
+		&BodyCreationSettings {
+			position: Vec3::new(Fixed::from_f64(-1.2), Fixed::from_int(2), Fixed::from_f64(-1.2)),
+			mass: Fixed::ONE,
+			shape: Some(tetra().into()),
+			..Default::default()
+		},
+	);
+	let sphere = Body::new(
+		BodyId::new(1, 0),
+		&BodyCreationSettings {
+			position: center,
+			mass: Fixed::ONE,
+			shape: Some(SphereShape::new(Fixed::ONE).into()),
+			..Default::default()
+		},
+	);
+	let manifold = convex_convex_manifold(&hull, &sphere).expect("контакт");
+	let radius_sq = (manifold.points[0].position - center).length_squared();
+	assert!((radius_sq.to_f64() - 1.0).abs() < 1e-3, "точка контакта не на поверхности сферы: {}", radius_sq.to_f64());
+}
+
+/// Сцена пользователя: сфера падает между рассыпанными тетраэдрами. После
+/// удара она не должна получать «кик» от углового контакта.
+#[test]
+fn sphere_landing_among_tetrahedra_is_not_launched() {
+	let mut world = PhysicsSystem::new();
+	world.create_body(&BodyCreationSettings {
+		motion_type: MotionType::Static,
+		shape: Some(PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into()),
+		..Default::default()
+	});
+	for (x, z) in [(-1.2, -1.2), (1.2, -1.2), (-1.2, 1.2), (1.2, 1.2)] {
+		world.create_body(&BodyCreationSettings {
+			motion_type: MotionType::Dynamic,
+			position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(2.0), Fixed::from_f64(z)),
+			mass: Fixed::ONE,
+			shape: Some(tetra().into()),
+			..Default::default()
+		});
+	}
+	let sphere = world.create_body(&BodyCreationSettings {
+		motion_type: MotionType::Dynamic,
+		position: Vec3::new(Fixed::ZERO, Fixed::from_int(10), Fixed::ZERO),
+		mass: Fixed::ONE,
+		shape: Some(SphereShape::new(Fixed::ONE).into()),
+		..Default::default()
+	});
+	let mut max_speed_sq = Fixed::ZERO;
+	for step in 0..700 {
+		world.step();
+		if step < 180 {
+			continue;
+		}
+		let v = world.bodies.get(sphere).motion.unwrap().linear_velocity;
+		if v.length_squared() > max_speed_sq {
+			max_speed_sq = v.length_squared();
+		}
+	}
+	// До исправления точки-середины пик был ~7 (м/с)²; теперь < 0.2.
+	assert!(max_speed_sq < Fixed::from_f64(0.2), "сферу подбросило угловым контактом: {}", max_speed_sq.to_f64());
 }
