@@ -297,14 +297,28 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
     if depth <= Fixed::ZERO {
         return None;
     }
-    // Точка контакта лежит на поверхности B, обращённой к A: `pb` — это
-    // support B по −n. Середина между pa и pb уходит внутрь обоих тел и даёт
-    // неверные рычаги момента, из-за которых угловые контакты «выбрасывают».
-    let point = if let Some(s) = refined_support {
+    // У плоских форм (box, hull) опора по −n — целая грань. Один только `pb`
+    // даёт произвольную вершину этой грани: при лёгком повороте она прыгает
+    // на другую сторону тела и рычаг момента «раскачивает» опору. Берём
+    // проекцию опорной точки A на опорную плоскость B (pa = p + pb, сдвиг
+    // на depth вдоль −n): точка лежит под геометрией A и движется непрерывно.
+    // У сферы/капсулы опора — гладкая точка: тангенциальный сдвиг увёл бы её
+    // с поверхности, поэтому там остаётся `pb`. Середина (pa + pb)/2 уходит
+    // внутрь обоих тел и тоже «выбрасывает» тела.
+    let flat_support_b = !matches!(b.shape, Some(Shape::Sphere(_) | Shape::Capsule(_)));
+    let point = if flat_support_b {
+        if let Some(s) = refined_support {
+            s.p + s.pb - n * depth
+        } else {
+            let w = Fixed::ONE - face.u - face.v;
+            let pa = (points[face.i].p + points[face.i].pb) * w
+                + (points[face.j].p + points[face.j].pb) * face.u
+                + (points[face.k].p + points[face.k].pb) * face.v;
+            pa - n * depth
+        }
+    } else if let Some(s) = refined_support {
         s.pb
     } else {
-        // Блицентрики грани разности дают те же веса для точек на поверхностях
-        // A и B: не берём произвольный угол box при нулевой компоненте dir.
         let w = Fixed::ONE - face.u - face.v;
         points[face.i].pb * w + points[face.j].pb * face.u + points[face.k].pb * face.v
     };
@@ -312,7 +326,7 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
 }
 
 /// Коллизия двух выпуклых тел через общий путь. Нормаль всегда от A к B,
-/// точка контакта — середина поверхностных точек с весами грани EPA.
+/// точка контакта — на поверхности B (у плоских форм — под геометрией A).
 pub fn convex_convex_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     let points = gjk(a, b)?;
     let (n, penetration, point) = epa(a, b, &points)?;
@@ -396,6 +410,50 @@ mod tests {
         assert!(m.points[0].penetration > Fixed::ZERO);
         // Нормаль от капсулы к кубу: куб ниже, значит −Y.
         assert_eq!(m.normal, -Vec3::axis_y());
+    }
+
+    /// Плоская опора: точка контакта лежит на грани box и непрерывно следует
+    /// за геометрией A при повороте. В динамике старый `pb` перескакивал между
+    /// углами грани, когда EPA меняла нормаль; здесь проверяется инвариант.
+    #[test]
+    fn box_contact_point_is_continuous_under_tiny_rotation() {
+        let one = Fixed::ONE;
+        let hull = ConvexHullShape::new(&[
+            Vec3::new(-one, -one, Fixed::ZERO),
+            Vec3::new(one, -one, Fixed::ZERO),
+            Vec3::new(Fixed::ZERO, one, -one),
+            Vec3::new(Fixed::ZERO, one, one),
+        ]);
+        let box_body = Body::new(
+            BodyId::new(3, 0),
+            &BodyCreationSettings {
+                motion_type: MotionType::Static,
+                position: Vec3::new(Fixed::ZERO, Fixed::from_int(1), Fixed::ZERO),
+                mass: Fixed::ONE,
+                shape: Some(Shape::Box(BoxShape::new(Vec3::splat(Fixed::ONE)))),
+                ..Default::default()
+            },
+        );
+        let contact_at = |yaw: f64| -> Vec3 {
+            let a = Body::new(
+                BodyId::new(2, 0),
+                &BodyCreationSettings {
+                    motion_type: MotionType::Dynamic,
+                    position: Vec3::new(Fixed::from_f64(0.25), Fixed::from_f64(2.99), Fixed::from_f64(0.25)),
+                    rotation: crate::quat::Quat::from_axis_angle(Vec3::axis_y(), Fixed::from_f64(yaw)),
+                    mass: Fixed::ONE,
+                    shape: Some(hull.into()),
+                    ..Default::default()
+                },
+            );
+            let m = convex_convex_manifold(&a, &box_body).expect("hull касается куба");
+            assert!((m.points[0].position.y.to_f64() - 2.0).abs() < 1e-3, "точка не на грани box");
+            m.points[0].position
+        };
+        let left = contact_at(-0.01);
+        let right = contact_at(0.01);
+        assert!((left - right).length_squared().to_f64() < 0.25,
+            "точка контакта прыгает между вершинами box при повороте на 0.02 рад");
     }
 
     #[test]
