@@ -16,7 +16,7 @@ use crate::body::{BodyId, MotionType};
 use crate::body_manager::BodyManager;
 use crate::broad_phase::{BodyPair, BroadPhase};
 use crate::hash::{FNV_OFFSET, StableHash};
-use crate::narrowphase::box_box::box_box_manifold;
+use crate::narrowphase::dispatch::CollisionDispatch;
 use crate::narrowphase::manifold::ContactManifold;
 use crate::prim::Fixed;
 use crate::solver::{ContactConstraintManager, ContactSettings, Islands};
@@ -54,6 +54,8 @@ impl Default for PhysicsSettings {
 pub struct PhysicsSystem {
 	pub bodies: BodyManager,
 	pub broad_phase: BroadPhase,
+	/// Таблица парных функций; v1 покрывает box/sphere/plane через swap-обёртки.
+	pub dispatch: CollisionDispatch,
 	pub settings: PhysicsSettings,
 	/// Двойной кэш контактов (warm starting). Не входит в state_hash: чисто
 	/// производное состояние, но сохраняется в StateRecorder для реплеев.
@@ -67,6 +69,7 @@ impl PhysicsSystem {
 		Self {
 			bodies: BodyManager::with_capacity(1024),
 			broad_phase: BroadPhase::new(),
+			dispatch: CollisionDispatch::new(),
 			settings: PhysicsSettings::default(),
 			contacts: ContactConstraintManager::new(),
 			accumulator: Fixed::ZERO,
@@ -220,7 +223,7 @@ impl PhysicsSystem {
 			if !a.is_dynamic() && !b.is_dynamic() {
 				continue;
 			}
-			if let Some(m) = box_box_manifold(a, b) {
+			if let Some(m) = self.dispatch.collide(a, b) {
 				out.push(m);
 			}
 		}
