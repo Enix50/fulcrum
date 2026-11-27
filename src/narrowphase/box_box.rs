@@ -208,10 +208,14 @@ fn make_contacts(a: &OrBox, b: &OrBox, candidate: &Candidate, normal: Vec3) -> V
         Kind::FaceA(k) => (a, b, k),
         Kind::FaceB(k) => (b, a, k),
         Kind::Cross => {
+            // Кросс-ось почти перпендикулярна всем осям A: сравнение `d > 0`
+            // вырождается в шум Q48.16 и выбирает случайную грань (был баг
+            // с фиктивным проникновением ~2 м и вылетом куба). Берём |d| —
+            // грань хотя бы примерно смотрит в сторону контакта.
             let mut axis = 0;
             let mut best = Fixed::ZERO;
             for k in 0..3 {
-                let d = a.axes[k].dot(normal);
+                let d = a.axes[k].dot(normal).abs();
                 if d > best {
                     best = d;
                     axis = k;

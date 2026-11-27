@@ -29,6 +29,7 @@
 - Фаза 3: `CollisionDispatch` на 3×3 пар (sphere-sphere, sphere-box, sphere-plane, box-plane + swap-обёртки) подключён к `PhysicsSystem`; солвер работает с многообразием любой формы; «дождь» 500 тел на плоскости устойчив и битово детерминирован.
 - Фаза 3: аналитический `RayCast` для box/sphere/plane с `RayCastCollector` (Any/Closest, early-out) и обходом тела через `PhysicsSystem`; канал manifold → constraint явно документирован как формо-независимый.
 - docs: закрыта Фаза 3, следующий вход — Фаза 4 (ConvexObject + GJK/EPA).
+- fix: в box-box `Kind::Cross` reference-грань выбиралась по знаку `dot`, из-за шума Q48.16 на почти перпендикулярной кросс-оси бралась случайная грань z и возникала фиктивная глубина ~2 м; выбор по `|dot|` убирает ложный боковой импульс, добавлен regression-тест со стопкой, `FALLING_GOLDEN` перепечатан.
 
 ---
 
