@@ -19,9 +19,9 @@ use crate::hash::{FNV_OFFSET, StableHash};
 use crate::narrowphase::dispatch::CollisionDispatch;
 use crate::narrowphase::manifold::ContactManifold;
 use crate::prim::Fixed;
-use crate::solver::{ContactConstraintManager, ContactSettings, Islands};
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
+use crate::solver::{ContactConstraintManager, ContactSettings, Islands};
 use crate::vec3::Vec3;
 use crate::{FIXED_DT, FIXED_DT_RAW, MAX_CATCHUP_TICKS};
 
@@ -114,13 +114,12 @@ impl PhysicsSystem {
 		assert!(elapsed >= Fixed::ZERO, "advance: elapsed не может быть отрицательным");
 		self.accumulator = self.accumulator + elapsed;
 
-		let missed = self.accumulator.raw() / FIXED_DT_RAW;
-		let steps = missed.min(MAX_CATCHUP_TICKS as i64) as u32;
+		let missed = (self.accumulator.raw() / FIXED_DT_RAW) as u32;
+		let steps = missed.min(MAX_CATCHUP_TICKS);
 		for _ in 0..steps {
 			self.step();
 		}
-		self.accumulator =
-			Fixed::from_raw(self.accumulator.raw() - steps as i64 * FIXED_DT_RAW);
+		self.accumulator = Fixed::from_raw(self.accumulator.raw() - steps as i64 * FIXED_DT_RAW);
 		// Фриз длиннее лимита: хвост отбрасывается, иначе кадр никогда не догонит.
 		if self.accumulator >= FIXED_DT {
 			self.accumulator = Fixed::from_raw(self.accumulator.raw() % FIXED_DT_RAW);
@@ -185,11 +184,7 @@ impl PhysicsSystem {
 	fn wake_from_broadphase(&mut self) {
 		let refs: Vec<_> = self.bodies.iter().collect();
 		let mut pairs = Vec::new();
-		self.broad_phase.find_pairs_with_margin(
-			&refs,
-			self.settings.speculative_contact_distance,
-			&mut pairs,
-		);
+		self.broad_phase.find_pairs_with_margin(&refs, self.settings.speculative_contact_distance, &mut pairs);
 		for pair in pairs {
 			let a_active = self.bodies.get(pair.a).is_active;
 			let b_active = self.bodies.get(pair.b).is_active;
@@ -254,8 +249,7 @@ impl PhysicsSystem {
 			if quiet {
 				motion.sleep_timer = motion.sleep_timer + FIXED_DT;
 			}
-			ready[body.id.index() as usize] =
-				quiet && motion.sleep_timer >= self.settings.sleep_time;
+			ready[body.id.index() as usize] = quiet && motion.sleep_timer >= self.settings.sleep_time;
 		}
 
 		let mut island_ready = vec![true; slots];

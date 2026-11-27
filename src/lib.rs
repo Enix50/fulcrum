@@ -65,5 +65,8 @@ pub use narrowphase::{
 };
 pub use solver::{ContactCache, ContactConstraintManager, ContactKey, ContactSettings, Islands};
 pub use body_manager::BodyManager;
-pub use broad_phase::{BodyPair, BroadPhase};
+pub use broad_phase::{
+	BodyPair, BroadPhase, BroadPhaseLayer, BroadPhaseLayerInterface, BroadPhaseSettings,
+	DefaultBroadPhaseLayerInterface,
+};
 pub use physics_system::{PhysicsSettings, PhysicsSystem};
