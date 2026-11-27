@@ -41,10 +41,9 @@ fn make_world(seed: u64, gravity: bool) -> (PhysicsSystem, Vec<BodyId>) {
 }
 
 const STEPS: usize = 600;
-/// Перепечён при включении контактного солвера Фазы 2: сцена содержит
-/// пересекающиеся тела, поэтому их поведение теперь включает контакты.
+/// Перепечён после исправления NGS и возврата к 8 velocity-итерациям.
 /// Пересчитывать можно только при осознанном изменении формата/физики.
-const FALLING_GOLDEN: u64 = 7183614162943645279;
+const FALLING_GOLDEN: u64 = 7506909576894743348;
 
 fn run_chain(gravity: bool) -> Vec<u64> {
 	let (mut world, _) = make_world(0xC0FFEE, gravity);

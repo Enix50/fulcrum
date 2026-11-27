@@ -67,7 +67,7 @@ impl Default for ContactSettings {
 			baumgarte: Fixed::from_f64(0.2),
 			max_bias: Fixed::from_int(4),
 			softness: Fixed::from_f64(0.01),
-			iterations: 24,
+			iterations: 8,
 			position_iterations: 2,
 		}
 	}
@@ -94,6 +94,9 @@ struct Constraint {
 	rotation_b: Quat,
 	normal_impulse: Fixed,
 	tangent_impulse: [Fixed; 2],
+	/// Сколько точек в многообразии: NGS делит коррекцию поровну между ними,
+	/// иначе 4 точки с одинаковой глубиной дают 4-кратное разведение тел.
+	n_points: usize,
 }
 
 /// I⁻¹ в мире: поворот в локальную систему, диагональное масштабирование,
@@ -181,6 +184,7 @@ fn build(
 				rotation_b: bb.rotation,
 				normal_impulse: cached.normal_impulse,
 				tangent_impulse: cached.tangent_impulse,
+				n_points: m.points.len(),
 			});
 		}
 	}
@@ -341,7 +345,8 @@ impl ContactConstraintManager {
 			if depth <= Fixed::ZERO || c.k_n <= Fixed::ZERO {
 				continue;
 			}
-			let lambda = (depth / c.k_n).min(settings.slop * Fixed::from_int(64));
+			let share = Fixed::from_int(c.n_points as i64);
+			let lambda = (depth / c.k_n / share).min(settings.slop * Fixed::from_int(8));
 			apply_position_correction(bodies, &c, c.normal * lambda);
 		}
 	}

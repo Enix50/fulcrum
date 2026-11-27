@@ -6,7 +6,9 @@ use fulcrum::{
 };
 
 /// Guard битов стопки после 600 тиков (контроль детерминизма Фазы 2).
-const STACK_GOLDEN: u64 = 14492532138525991379;
+const STACK_GOLDEN: u64 = 11697637298029930712;
+/// Guard битов пирамиды 10×10 после 600 тиков.
+const PYRAMID_GOLDEN: u64 = 5699105777793683259;
 
 fn add_box(
     world: &mut PhysicsSystem,
@@ -80,6 +82,55 @@ fn stack_hash_is_bit_reproducible() {
         chain
     };
     assert_eq!(chain(), chain(), "два прогона стопки разошлись по битам");
+}
+
+fn add_pyramid(world: &mut PhysicsSystem) -> Vec<(BodyId, f64, f64)> {
+    let ground = add_box(world, MotionType::Static, -1.0, 6.0, 0.0);
+    world.bodies.get_mut(ground).shape = Some(BoxShape::new(Vec3::new(
+        Fixed::from_int(12),
+        Fixed::from_f64(0.5),
+        Fixed::from_int(12),
+    )));
+    let mut out = Vec::new();
+    for row in 0..10 {
+        let count = 10 - row;
+        for col in 0..count {
+            let x = col as f64 - (count - 1) as f64 / 2.0;
+            let y = row as f64;
+            let id = world.create_body(&BodyCreationSettings {
+                motion_type: MotionType::Dynamic,
+                position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(y), Fixed::ZERO),
+                mass: Fixed::ONE,
+                shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5)))),
+                ..Default::default()
+            });
+            out.push((id, x, y));
+        }
+    }
+    out
+}
+
+#[test]
+fn ten_row_pyramid_holds_for_ten_seconds() {
+    fulcrum::prim::reset_overflow_count();
+    let mut world = PhysicsSystem::new();
+    let boxes = add_pyramid(&mut world);
+    for _ in 0..600 {
+        world.step();
+    }
+    assert_eq!(fulcrum::prim::overflow_count(), 0);
+    assert_eq!(world.state_hash(), PYRAMID_GOLDEN, "биты пирамиды изменились");
+
+    let mut drifted = 0;
+    for (id, x, y) in &boxes {
+        let body = world.bodies.get(*id);
+        let dx = (body.position.x.to_f64() - x).abs();
+        let dy = (body.position.y.to_f64() - y).abs();
+        if dx > 0.2 || dy > 0.2 {
+            drifted += 1;
+        }
+    }
+    assert_eq!(drifted, 0, "пирамида расползлась: {drifted} тел сдвинулись");
 }
 
 #[test]
