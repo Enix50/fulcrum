@@ -216,8 +216,8 @@ fn apply_position_correction(bodies: &mut BodyManager, c: &Constraint, impulse: 
 	{
 		let b = bodies.get_mut(c.b);
 		b.position = b.position + impulse * c.inv_mass_b;
-		// NGS v0: только линейные псевдо-импульсы. Вращательные требуют
-		// локальных якорей точек и совместного решения — TODO(phase4).
+		// NGS v0: только линейные псевдо-импульсы. Вращательные не применяются —
+		// без совместного решения по якорям они раскачивают стек.
 		b.world_bounds = b.compute_world_bounds();
 	}
 	{

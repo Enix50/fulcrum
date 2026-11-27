@@ -16,7 +16,8 @@
 - `StableHash` дополнен (`Mat44`, `AABox`, `world_bounds` в `Body`); локальные bounds перенесены в `Body`, запечён `FALLING_GOLDEN`.
 - Фаза 2: добавлен `BoxShape` (support, локальные/мировые bounds, инерция) и подключён к `Body`; golden-хеши не сдвинулись.
 - Фаза 2: `ContactManifold` + box-box SAT (15 осей) с клиппингом граней; 4 теста manifold, golden не сдвинулся.
-- Фаза 2: SI-солвер с двойным кэшем/warm starting, трением и NGS; union-find острова и сон по островам; `StateRecorder` для мира; стопка 600 тиков, реплей и `STACK_GOLDEN` зелёные; `FALLING_GOLDEN` перепечён после включения контактов."
+- Фаза 2: SI-солвер с двойным кэшем/warm starting, трением и NGS; union-find острова и сон по островам; `StateRecorder` для мира; стопка 600 тиков, реплей и `STACK_GOLDEN` зелёные; `FALLING_GOLDEN` перепечён после включения контактов.
+- Фаза 2: отдельные тесты упругости с порогом и кулоновского трения; уточнена политика линейного NGS."
 
 ---
 

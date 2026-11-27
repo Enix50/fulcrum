@@ -83,6 +83,65 @@ fn stack_hash_is_bit_reproducible() {
 }
 
 #[test]
+fn restitution_bounces_above_threshold() {
+    let mut world = PhysicsSystem::new();
+    world.settings.gravity = Vec3::zero();
+    world.settings.contact.restitution = Fixed::from_f64(0.5);
+    world.settings.contact.restitution_threshold = Fixed::from_f64(0.1);
+    world.settings.contact.friction = Fixed::ZERO;
+
+    let ground = add_box(&mut world, MotionType::Static, -1.0, 6.0, 0.0);
+    world.bodies.get_mut(ground).shape = Some(BoxShape::new(Vec3::new(
+        Fixed::from_int(6),
+        Fixed::from_f64(0.5),
+        Fixed::from_int(6),
+    )));
+    let id = world.create_body(&BodyCreationSettings {
+        motion_type: MotionType::Dynamic,
+        position: Vec3::new(Fixed::ZERO, Fixed::ONE, Fixed::ZERO),
+        linear_velocity: Vec3::new(Fixed::ZERO, Fixed::from_int(-2), Fixed::ZERO),
+        mass: Fixed::ONE,
+        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5)))),
+        ..Default::default()
+    });
+
+    let mut bounced = false;
+    for _ in 0..120 {
+        world.step();
+        if world.bodies.get(id).motion.as_ref().unwrap().linear_velocity.y > Fixed::from_f64(0.5) {
+            bounced = true;
+            break;
+        }
+    }
+    assert!(bounced, "упругость 0.5 должна отбросить тело вверх");
+}
+
+#[test]
+fn friction_stops_horizontal_slide() {
+    let mut world = PhysicsSystem::new();
+    let ground = add_box(&mut world, MotionType::Static, -1.0, 6.0, 0.0);
+    world.bodies.get_mut(ground).shape = Some(BoxShape::new(Vec3::new(
+        Fixed::from_int(6),
+        Fixed::from_f64(0.5),
+        Fixed::from_int(6),
+    )));
+    let id = world.create_body(&BodyCreationSettings {
+        motion_type: MotionType::Dynamic,
+        position: Vec3::zero(),
+        linear_velocity: Vec3::new(Fixed::from_int(2), Fixed::ZERO, Fixed::ZERO),
+        mass: Fixed::ONE,
+        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5)))),
+        ..Default::default()
+    });
+
+    for _ in 0..180 {
+        world.step();
+    }
+    let vx = world.bodies.get(id).motion.as_ref().unwrap().linear_velocity.x.to_f64();
+    assert!(vx.abs() < 0.1, "трение должно остановить скольжение, vx={vx}");
+}
+
+#[test]
 fn replay_from_midpoint_is_bit_exact() {
     let (mut base, _) = make_stack(5);
     for _ in 0..12 {
