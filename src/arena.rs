@@ -1,7 +1,6 @@
 //! TempArena — аналог JPH TempAllocator: bump-арена на один шаг симуляции.
-//! TODO(phase1): reset() в конце PhysicsSystem::update.
-//! TODO(phase2): замерить пиковое потребление на стеках ящиков, зафиксировать
-//! размер пула и убрать resize из шага.
+//! Пока не подключена к `step()`: текущий солвер работает на Vec и не требует
+//! временных аллокаций между фазами.
 
 pub struct TempArena {
     storage: Vec<u8>,

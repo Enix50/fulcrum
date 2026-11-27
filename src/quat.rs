@@ -2,6 +2,7 @@
 //! Инвариант движка: кватернионы ориентации всегда единичные.
 
 use crate::prim::Fixed;
+use crate::recorder::{SaveState, StateError, StateRecorder};
 use crate::vec3::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,8 +40,8 @@ impl Quat {
     #[inline]
     pub fn conjugate(self) -> Self { Self::new(-self.x, -self.y, -self.z, self.w) }
 
-    /// Вращение вектора. TODO(phase2): интеграция ориентации тел — этот путь,
-    /// не матрицы (матрицы из кватерниона — только для рендера/бродфазы).
+    /// Вращение вектора. Интеграция ориентации тел использует этот путь;
+    /// матрицы из кватерниона — только для рендера/бродфазы.
     #[inline]
     pub fn rotate_vec3(self, v: Vec3) -> Vec3 {
         let qv = Vec3::new(self.x, self.y, self.z);
@@ -81,6 +82,24 @@ impl core::ops::Mul<Fixed> for Quat {
     #[inline]
     fn mul(self, s: Fixed) -> Self {
         Self::new(self.x * s, self.y * s, self.z * s, self.w * s)
+    }
+}
+
+impl SaveState for Quat {
+    /// Порядок совпадает со stable_hash: x, y, z, w.
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        self.x.save_state(recorder);
+        self.y.save_state(recorder);
+        self.z.save_state(recorder);
+        self.w.save_state(recorder);
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        self.x.restore_state(recorder)?;
+        self.y.restore_state(recorder)?;
+        self.z.restore_state(recorder)?;
+        self.w.restore_state(recorder)?;
+        Ok(())
     }
 }
 

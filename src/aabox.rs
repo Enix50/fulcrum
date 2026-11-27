@@ -2,14 +2,15 @@
 
 use crate::hash::StableHash;
 use crate::prim::Fixed;
+use crate::recorder::{SaveState, StateError, StateRecorder};
 use crate::vec3::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AABox { pub min: Vec3, pub max: Vec3 }
 
 impl AABox {
-    /// Паттерн Jolt AABox::sBigInvalid. TODO(phase1): Jolt хранит флаг
-    /// валидности отдельно — не менять семантику без причины.
+    /// Паттерн Jolt AABox::sBigInvalid; валидность выводится из min/max.
+    /// Не менять семантику без причины — от неё зависят первые углы при построении bounds.
     #[inline]
     pub fn big_invalid() -> Self {
         Self { min: Vec3::splat(Fixed::MAX), max: Vec3::splat(-Fixed::MAX) }
@@ -64,6 +65,20 @@ impl AABox {
         p.x >= self.min.x && p.x <= self.max.x
             && p.y >= self.min.y && p.y <= self.max.y
             && p.z >= self.min.z && p.z <= self.max.z
+    }
+}
+
+impl SaveState for AABox {
+    /// min.x/y/z затем max.x/y/z — тот же порядок, что в stable_hash.
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        self.min.save_state(recorder);
+        self.max.save_state(recorder);
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        self.min.restore_state(recorder)?;
+        self.max.restore_state(recorder)?;
+        Ok(())
     }
 }
 

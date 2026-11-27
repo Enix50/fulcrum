@@ -41,9 +41,10 @@ fn make_world(seed: u64, gravity: bool) -> (PhysicsSystem, Vec<BodyId>) {
 }
 
 const STEPS: usize = 600;
-/// Запечён после включения `world_bounds` в `Body::stable_hash`. Пересчитывать
-/// можно только при осознанном изменении формата, не «подгонять под код».
-const FALLING_GOLDEN: u64 = 10421862566713054222;
+/// Перепечён при включении контактного солвера Фазы 2: сцена содержит
+/// пересекающиеся тела, поэтому их поведение теперь включает контакты.
+/// Пересчитывать можно только при осознанном изменении формата/физики.
+const FALLING_GOLDEN: u64 = 7183614162943645279;
 
 fn run_chain(gravity: bool) -> Vec<u64> {
 	let (mut world, _) = make_world(0xC0FFEE, gravity);
@@ -86,9 +87,25 @@ fn falling_bodies_bit_deterministic() {
 
 #[test]
 fn bodies_fall_asleep_without_disturbance() {
-	// Нет гравитации, нет контактов — затухание гасит стартовую скорость,
-	// таймер сна накапливается, тела засыпают (v0 алгоритм, TODO(phase2)).
-	let (mut world, ids) = make_world(0xC0FFEE, false);
+	// Нет гравитации и нет контактов: тела расставлены сеткой 3 м (bounds 1 м).
+	// Затухание гасит скорость, таймер сна накапливается, тела засыпают.
+	let mut world = PhysicsSystem::new();
+	world.settings.gravity = Vec3::zero();
+	let mut ids = Vec::new();
+	for i in 0..60 {
+		let pos = Vec3::new(
+			Fixed::from_int(-5 + (i % 4) as i64 * 3),
+			Fixed::from_int(2 + ((i / 4) % 4) as i64 * 3),
+			Fixed::from_int(-5 + (i / 16) as i64 * 3),
+		);
+		ids.push(world.create_body(&BodyCreationSettings {
+			motion_type: MotionType::Dynamic,
+			position: pos,
+			mass: Fixed::ONE,
+			bounds: AABox::from_center_half_extent(Vec3::zero(), Vec3::splat(Fixed::from_f64(0.5))),
+			..Default::default()
+		}));
+	}
 	for _ in 0..180 {
 		world.step();
 	}

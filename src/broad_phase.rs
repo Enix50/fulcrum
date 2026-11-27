@@ -26,13 +26,16 @@ impl BroadPhase {
     /// Все пары пересекающихся bounds. O(n²) — v0 намеренно примитивно:
     /// правильность API и семантики важнее скорости на этом этапе.
     ///
-    /// TODO(phase2): отсев (static, static)-пар — бессмысленные кандидаты.
-    /// TODO(phase5): object/broad-phase layer фильтры (Jolt: BroadPhaseLayerInterface).
+    /// Статичные пары отсекаются сразу. TODO(phase5): object/broad-phase layer
+    /// фильтры (Jolt: BroadPhaseLayerInterface).
     pub fn find_colliding_pairs(&self, bodies: &[&Body], out: &mut Vec<BodyPair>) {
         out.clear();
         for i in 0..bodies.len() {
             for j in (i + 1)..bodies.len() {
                 let (a, b) = (bodies[i], bodies[j]);
+                if a.is_static() && b.is_static() {
+                    continue; // статичный статичному не нужен контакт
+                }
                 if a.world_bounds.intersects(&b.world_bounds) {
                     // Меньший id первым — детерминированный порядок пар.
                     let (first, second) = if a.id.raw() <= b.id.raw() { (a.id, b.id) } else { (b.id, a.id) };

@@ -9,6 +9,8 @@ use crate::prim::Q64;
 pub enum StateError {
     /// Запросили больше, чем осталось (порча/несовместимость стрима).
     OutOfData { needed: usize, remaining: usize },
+    /// Некорректный тег в потоке (порча/несовместимость версии).
+    InvalidTag(u8),
 }
 
 impl core::fmt::Display for StateError {
@@ -16,6 +18,9 @@ impl core::fmt::Display for StateError {
         match self {
             StateError::OutOfData { needed, remaining } => {
                 write!(f, "StateRecorder: нужно {needed} байт, осталось {remaining}")
+            }
+            StateError::InvalidTag(tag) => {
+                write!(f, "StateRecorder: неизвестный тег {tag}")
             }
         }
     }
@@ -62,6 +67,10 @@ impl StateRecorder {
         self.write_bytes(&v.to_le_bytes());
     }
 
+    pub fn write_u8(&mut self, v: u8) {
+        self.buffer.push(v);
+    }
+
     pub fn write_bool(&mut self, v: bool) {
         self.buffer.push(v as u8);
     }
@@ -88,6 +97,12 @@ impl StateRecorder {
         Ok(u32::from_le_bytes(b))
     }
 
+    pub fn read_u8(&mut self) -> Result<u8, StateError> {
+        let mut b = [0u8; 1];
+        self.read_bytes_into(&mut b)?;
+        Ok(b[0])
+    }
+
     pub fn read_bool(&mut self) -> Result<bool, StateError> {
         let mut b = [0u8; 1];
         self.read_bytes_into(&mut b)?;
@@ -102,7 +117,7 @@ impl Default for StateRecorder {
 }
 
 /// Тип, восстанавливаемый из стрима. Аналог пар JPH StreamOut/StreamIn.
-/// TODO(phase1): макрос для Body/World (ручной порядок полей = детерминизм).
+/// Порядок полей задаётся вручную в каждой реализации — это часть детерминизма.
 pub trait SaveState {
     fn save_state(&self, recorder: &mut StateRecorder);
     fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError>;

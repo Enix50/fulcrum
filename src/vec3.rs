@@ -3,6 +3,7 @@
 
 use crate::hash::StableHash;
 use crate::prim::Fixed;
+use crate::recorder::{SaveState, StateError, StateRecorder};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vec3 { pub x: Fixed, pub y: Fixed, pub z: Fixed }
@@ -95,6 +96,22 @@ impl core::ops::Div<Fixed> for Vec3 {
     type Output = Self;
     #[inline]
     fn div(self, s: Fixed) -> Self { Self::new(self.x / s, self.y / s, self.z / s) }
+}
+
+impl SaveState for Vec3 {
+    /// Порядок полей совпадает со stable_hash: x, y, z.
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        self.x.save_state(recorder);
+        self.y.save_state(recorder);
+        self.z.save_state(recorder);
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        self.x.restore_state(recorder)?;
+        self.y.restore_state(recorder)?;
+        self.z.restore_state(recorder)?;
+        Ok(())
+    }
 }
 
 impl StableHash for Vec3 {

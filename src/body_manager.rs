@@ -3,6 +3,7 @@
 //! (Jolt: mBodyID предсказуем, указатели не храним).
 
 use crate::body::{Body, BodyCreationSettings, BodyId};
+use crate::recorder::{SaveState, StateError, StateRecorder};
 
 struct Slot {
     generation: u8,
@@ -88,6 +89,12 @@ impl BodyManager {
         self.slots.iter().filter(|s| s.body.is_some()).count()
     }
 
+    /// Число слотов (включая пустые) — размер массива островов/hash-таблиц.
+    #[inline]
+    pub fn slot_len(&self) -> usize {
+        self.slots.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -96,6 +103,60 @@ impl BodyManager {
 impl Default for BodyManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl SaveState for BodyManager {
+    /// Слоты (включая дыры) и generation важны для реплея: BodyId должен
+    /// остаться тем же, иначе ключи contact cache не совпадут.
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        recorder.write_u32(self.slots.len() as u32);
+        for slot in &self.slots {
+            recorder.write_u8(slot.generation);
+            recorder.write_bool(slot.body.is_some());
+            if let Some(body) = &slot.body {
+                body.save_state(recorder);
+            }
+        }
+        recorder.write_u32(self.free.len() as u32);
+        for index in &self.free {
+            recorder.write_u32(*index);
+        }
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        let slots = recorder.read_u32()? as usize;
+        // Формы — статическая конфигурация сцены; сохраняем их до очистки слотов.
+        let shapes: Vec<_> = self
+            .slots
+            .iter()
+            .map(|slot| slot.body.as_ref().and_then(|body| body.shape))
+            .collect();
+        self.slots.clear();
+        self.free.clear();
+        for index in 0..slots {
+            let generation = recorder.read_u8()?;
+            let has_body = recorder.read_bool()?;
+            let body = if has_body {
+                // Форма — статическая конфигурация сцены: берём её из уже
+                // созданного тела в том же слоте (снимок её не хранит).
+                let shape = shapes.get(index).copied().flatten();
+                let mut body = Body::new(
+                    BodyId::new(index as u32, generation),
+                    &BodyCreationSettings { shape, ..Default::default() },
+                );
+                body.restore_state(recorder)?;
+                Some(body)
+            } else {
+                None
+            };
+            self.slots.push(Slot { generation, body });
+        }
+        let free_len = recorder.read_u32()? as usize;
+        for _ in 0..free_len {
+            self.free.push(recorder.read_u32()?);
+        }
+        Ok(())
     }
 }
 

@@ -132,9 +132,33 @@ pub struct MotionProperties {
 	pub inverse_inertia: Vec3,
 	pub linear_damping: Fixed,
 	pub angular_damping: Fixed,
-	/// Накопленное время ниже порогов сна. TODO(phase2): алгоритм Jolt
-	/// (bounding-сферы по главным осям) вместо скалярного таймера.
+	/// Накопленное время ниже порогов сна; сон решается по островам.
 	pub sleep_timer: Fixed,
+}
+
+impl SaveState for MotionProperties {
+    /// Порядок зафиксирован: скорости, обратные массы/инерции, демпфирование,
+    /// таймер сна. Демпфирование — static-конфиг, но хранится для точного реплея.
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        self.linear_velocity.save_state(recorder);
+        self.angular_velocity.save_state(recorder);
+        self.inverse_mass.save_state(recorder);
+        self.inverse_inertia.save_state(recorder);
+        self.linear_damping.save_state(recorder);
+        self.angular_damping.save_state(recorder);
+        self.sleep_timer.save_state(recorder);
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        self.linear_velocity.restore_state(recorder)?;
+        self.angular_velocity.restore_state(recorder)?;
+        self.inverse_mass.restore_state(recorder)?;
+        self.inverse_inertia.restore_state(recorder)?;
+        self.linear_damping.restore_state(recorder)?;
+        self.angular_damping.restore_state(recorder)?;
+        self.sleep_timer.restore_state(recorder)?;
+        Ok(())
+    }
 }
 
 /// Рантайм-состояние тела.
@@ -149,7 +173,7 @@ pub struct Body {
 	/// TODO(phase5): OffsetCenterOfMassShape разводит COM и origin.
 	pub position: Vec3,
 	pub rotation: Quat,
-	/// Локальные bounds из Settings (TODO(phase2): из формы).
+	/// Локальные bounds: из формы, либо запасные из Settings.
 	pub local_bounds: AABox,
 	/// Мировые bounds (обновляются интеграцией).
 	pub world_bounds: AABox,
@@ -232,6 +256,58 @@ impl Body {
 			None => self.local_bounds.translated(self.position),
 		}
 	}
+}
+
+impl SaveState for Body {
+    /// Форма не сохраняется: это статическая конфигурация сцены, которая
+    /// воссоздаётся созданием тел до restore_state.
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        self.id.save_state(recorder);
+        recorder.write_u8(self.motion_type as u8);
+        recorder.write_u32(self.object_layer as u32);
+        self.position.save_state(recorder);
+        self.rotation.save_state(recorder);
+        self.local_bounds.save_state(recorder);
+        self.world_bounds.save_state(recorder);
+        recorder.write_bool(self.is_active);
+        recorder.write_bool(self.motion.is_some());
+        if let Some(m) = &self.motion {
+            m.save_state(recorder);
+        }
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        self.id.restore_state(recorder)?;
+        self.motion_type = match recorder.read_u8()? {
+            0 => MotionType::Static,
+            1 => MotionType::Kinematic,
+            2 => MotionType::Dynamic,
+            tag => return Err(StateError::InvalidTag(tag)),
+        };
+        self.object_layer = recorder.read_u32()? as u16;
+        self.position.restore_state(recorder)?;
+        self.rotation.restore_state(recorder)?;
+        self.local_bounds.restore_state(recorder)?;
+        self.world_bounds.restore_state(recorder)?;
+        self.is_active = recorder.read_bool()?;
+        let has_motion = recorder.read_bool()?;
+        if has_motion {
+            let mut m = self.motion.unwrap_or(MotionProperties {
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                inverse_mass: Fixed::ZERO,
+                inverse_inertia: Vec3::zero(),
+                linear_damping: Fixed::ZERO,
+                angular_damping: Fixed::ZERO,
+                sleep_timer: Fixed::ZERO,
+            });
+            m.restore_state(recorder)?;
+            self.motion = Some(m);
+        } else {
+            self.motion = None;
+        }
+        Ok(())
+    }
 }
 
 impl StableHash for Body {

@@ -1,0 +1,417 @@
+//! ContactConstraintManager — SI-солвер (Erin Catto) + двойной кэш Jolt.
+//!
+//! Течение одного тика:
+//!   1) read-cache → начальные импульсы контактов (warm starting);
+//!   2) N итераций нормали + 2D-трения с кулоновским конусом;
+//!   3) write-cache становится read-cache на следующем шаге.
+//!
+//! Всё в Fixed: k-коэффициенты считаются в Q48.16, никаких float-ветвлений.
+//! Псевдо-скоростной position pass (NGS) идёт отдельно и в кэш не пишется.
+
+use std::collections::BTreeMap;
+
+use crate::body::{Body, BodyId};
+use crate::body_manager::BodyManager;
+use crate::narrowphase::manifold::ContactManifold;
+use crate::prim::Fixed;
+use crate::quat::Quat;
+use crate::recorder::{SaveState, StateError, StateRecorder};
+use crate::vec3::Vec3;
+use crate::FIXED_DT;
+
+/// Ключ кэша: упорядоченная пара + индекс точки в отсортированном многообразии.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ContactKey {
+	pub a: u32,
+	pub b: u32,
+	pub index: u16,
+}
+
+/// Накопленные импульсы точки. Хранятся в Q48.16 — запаса хватает для стека.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ContactCache {
+	pub normal_impulse: Fixed,
+	pub tangent_impulse: [Fixed; 2],
+}
+
+impl Default for ContactCache {
+	fn default() -> Self {
+		Self { normal_impulse: Fixed::ZERO, tangent_impulse: [Fixed::ZERO; 2] }
+	}
+}
+
+/// Параметры солвера. Политика v0: трение 0.5, упругость выключена (стек),
+/// slop 1 мм, баумгарт 0.2, мягкий шаг на малых проникновениях.
+#[derive(Copy, Clone, Debug)]
+pub struct ContactSettings {
+	pub friction: Fixed,
+	pub restitution: Fixed,
+	/// Ниже этой скорости упругость не применяется (анти-дребезг).
+	pub restitution_threshold: Fixed,
+	pub slop: Fixed,
+	pub baumgarte: Fixed,
+	pub max_bias: Fixed,
+	/// Добавляется к эффективной массе в зоне slop.
+	pub softness: Fixed,
+	pub iterations: usize,
+	pub position_iterations: usize,
+}
+
+impl Default for ContactSettings {
+	fn default() -> Self {
+		Self {
+			friction: Fixed::from_f64(0.5),
+			restitution: Fixed::ZERO,
+			restitution_threshold: Fixed::ONE,
+			slop: Fixed::from_f64(0.001),
+			baumgarte: Fixed::from_f64(0.2),
+			max_bias: Fixed::from_int(4),
+			softness: Fixed::from_f64(0.01),
+			iterations: 24,
+			position_iterations: 2,
+		}
+	}
+}
+
+#[derive(Clone, Debug)]
+struct Constraint {
+	key: ContactKey,
+	a: BodyId,
+	b: BodyId,
+	r_a: Vec3,
+	r_b: Vec3,
+	normal: Vec3,
+	tangents: [Vec3; 2],
+	penetration: Fixed,
+	initial_vn: Fixed,
+	k_n: Fixed,
+	k_t: [Fixed; 2],
+	inv_mass_a: Fixed,
+	inv_mass_b: Fixed,
+	inv_inertia_a: Vec3,
+	inv_inertia_b: Vec3,
+	rotation_a: Quat,
+	rotation_b: Quat,
+	normal_impulse: Fixed,
+	tangent_impulse: [Fixed; 2],
+}
+
+/// I⁻¹ в мире: поворот в локальную систему, диагональное масштабирование,
+/// поворот обратно. Инверсия инерции хранится в локальных осях тела.
+#[inline]
+fn world_inv_inertia(rotation: Quat, inv: Vec3, v: Vec3) -> Vec3 {
+	let local = rotation.conjugate().rotate_vec3(v);
+	let scaled = Vec3::new(local.x * inv.x, local.y * inv.y, local.z * inv.z);
+	rotation.rotate_vec3(scaled)
+}
+
+#[inline]
+fn one_k(inv_mass: Fixed, inv_inertia: Vec3, rotation: Quat, r: Vec3, dir: Vec3) -> Fixed {
+	let rn = r.cross(dir);
+	inv_mass + world_inv_inertia(rotation, inv_inertia, rn).dot(rn)
+}
+
+#[inline]
+fn point_velocity(body: &Body, r: Vec3) -> Vec3 {
+	match &body.motion {
+		Some(m) => m.linear_velocity + m.angular_velocity.cross(r),
+		None => Vec3::zero(),
+	}
+}
+
+fn tangent_basis(n: Vec3) -> [Vec3; 2] {
+	let ax = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
+		Vec3::axis_x()
+	} else if n.y.abs() <= n.z.abs() {
+		Vec3::axis_y()
+	} else {
+		Vec3::axis_z()
+	};
+	let t1 = n.cross(ax).normalized();
+	let t2 = n.cross(t1).normalized();
+	[t1, t2]
+}
+
+fn inertia_of(body: &Body) -> (Fixed, Vec3) {
+	match &body.motion {
+		Some(m) => (m.inverse_mass, m.inverse_inertia),
+		None => (Fixed::ZERO, Vec3::zero()),
+	}
+}
+
+fn build(
+	bodies: &BodyManager,
+	manifolds: &[ContactManifold],
+	cache: &BTreeMap<ContactKey, ContactCache>,
+) -> Vec<Constraint> {
+	let mut out = Vec::new();
+	for m in manifolds {
+		let (ba, bb) = (bodies.get(m.a), bodies.get(m.b));
+		let n = m.normal.normalized();
+		let tangents = tangent_basis(n);
+		let (ima, iia) = inertia_of(ba);
+		let (imb, iib) = inertia_of(bb);
+		for (index, p) in m.points.iter().enumerate() {
+			let key = ContactKey { a: m.a.raw(), b: m.b.raw(), index: index as u16 };
+			let cached = cache.get(&key).copied().unwrap_or_default();
+			let r_a = p.position - ba.position;
+			let r_b = p.position - bb.position;
+			let initial_vn = (point_velocity(bb, r_b) - point_velocity(ba, r_a)).dot(n);
+			out.push(Constraint {
+				key,
+				a: m.a,
+				b: m.b,
+				r_a,
+				r_b,
+				normal: n,
+				tangents,
+				penetration: p.penetration,
+				initial_vn,
+				k_n: one_k(ima, iia, ba.rotation, r_a, n)
+					+ one_k(imb, iib, bb.rotation, r_b, n),
+				k_t: tangents.map(|t| {
+					one_k(ima, iia, ba.rotation, r_a, t)
+						+ one_k(imb, iib, bb.rotation, r_b, t)
+				}),
+				inv_mass_a: ima,
+				inv_mass_b: imb,
+				inv_inertia_a: iia,
+				inv_inertia_b: iib,
+				rotation_a: ba.rotation,
+				rotation_b: bb.rotation,
+				normal_impulse: cached.normal_impulse,
+				tangent_impulse: cached.tangent_impulse,
+			});
+		}
+	}
+	out
+}
+
+/// Импульс всегда прикладывается к B со знаком +, к A со знаком −.
+fn apply_impulse(bodies: &mut BodyManager, c: &Constraint, impulse: Vec3) {
+	{
+		let b = bodies.get_mut(c.b);
+		if let Some(m) = &mut b.motion {
+			m.linear_velocity = m.linear_velocity + impulse * c.inv_mass_b;
+			let dw = world_inv_inertia(c.rotation_b, c.inv_inertia_b, c.r_b.cross(impulse));
+			m.angular_velocity = m.angular_velocity + dw;
+		}
+	}
+	{
+		let a = bodies.get_mut(c.a);
+		if let Some(m) = &mut a.motion {
+			m.linear_velocity = m.linear_velocity - impulse * c.inv_mass_a;
+			let dw = world_inv_inertia(c.rotation_a, c.inv_inertia_a, c.r_a.cross(impulse));
+			m.angular_velocity = m.angular_velocity - dw;
+		}
+	}
+}
+
+fn relative_velocity(bodies: &BodyManager, c: &Constraint) -> Vec3 {
+	point_velocity(bodies.get(c.b), c.r_b) - point_velocity(bodies.get(c.a), c.r_a)
+}
+
+/// Псевдо-импульс меняет только позицию/ориентацию, не скорости (NGS).
+fn apply_position_correction(bodies: &mut BodyManager, c: &Constraint, impulse: Vec3) {
+	{
+		let b = bodies.get_mut(c.b);
+		b.position = b.position + impulse * c.inv_mass_b;
+		// NGS v0: только линейные псевдо-импульсы. Вращательные требуют
+		// локальных якорей точек и совместного решения — TODO(phase4).
+		b.world_bounds = b.compute_world_bounds();
+	}
+	{
+		let a = bodies.get_mut(c.a);
+		a.position = a.position - impulse * c.inv_mass_a;
+		a.world_bounds = a.compute_world_bounds();
+	}
+}
+
+#[derive(Clone, Debug)]
+pub struct ContactConstraintManager {
+	read: BTreeMap<ContactKey, ContactCache>,
+	write: BTreeMap<ContactKey, ContactCache>,
+}
+
+impl Default for ContactConstraintManager {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl ContactConstraintManager {
+	pub fn new() -> Self {
+		Self { read: BTreeMap::new(), write: BTreeMap::new() }
+	}
+
+	#[inline]
+	pub fn cache_len(&self) -> usize {
+		self.read.len()
+	}
+
+	#[inline]
+	pub fn cached(&self, key: ContactKey) -> Option<ContactCache> {
+		self.read.get(&key).copied()
+	}
+
+	/// Удалить все записи уничтоженного тела (иначе карта растёт мёртвым грузом).
+	pub fn drop_body(&mut self, id: BodyId) {
+		let raw = id.raw();
+		self.read.retain(|k, _| k.a != raw && k.b != raw);
+		self.write.retain(|k, _| k.a != raw && k.b != raw);
+	}
+
+	/// Один полный velocity pass: warm start → итерации → подготовка write-кэша.
+	pub fn solve_velocity(
+		&mut self,
+		bodies: &mut BodyManager,
+		manifolds: &[ContactManifold],
+		settings: &ContactSettings,
+	) {
+		let mut cs = build(bodies, manifolds, &self.read);
+		for c in &cs {
+			let warm = c.normal * c.normal_impulse
+				+ c.tangents[0] * c.tangent_impulse[0]
+				+ c.tangents[1] * c.tangent_impulse[1];
+			apply_impulse(bodies, c, warm);
+		}
+
+		for _ in 0..settings.iterations {
+			for c in &mut cs {
+				if c.k_n <= Fixed::ZERO {
+					continue;
+				}
+				let rel = relative_velocity(bodies, c);
+				let vn = rel.dot(c.normal);
+				let baum = settings.baumgarte
+					* (c.penetration - settings.slop).max(Fixed::ZERO)
+					/ FIXED_DT;
+				let restitution = if c.initial_vn < -settings.restitution_threshold {
+					-settings.restitution * c.initial_vn
+				} else {
+					Fixed::ZERO
+				};
+				let bias = (baum + restitution).min(settings.max_bias);
+				let k = if c.penetration <= settings.slop { c.k_n + settings.softness } else { c.k_n };
+				let lambda = (bias - vn) / k;
+				let next = (c.normal_impulse + lambda).max(Fixed::ZERO);
+				let delta = next - c.normal_impulse;
+				c.normal_impulse = next;
+				apply_impulse(bodies, c, c.normal * delta);
+
+				let limit = settings.friction * c.normal_impulse;
+				for i in 0..2 {
+					if c.k_t[i] <= Fixed::ZERO {
+						continue;
+					}
+					let vt = relative_velocity(bodies, c).dot(c.tangents[i]);
+					let lambda_t = -vt / c.k_t[i];
+					let next_t = (c.tangent_impulse[i] + lambda_t).clamp(-limit, limit);
+					let delta_t = next_t - c.tangent_impulse[i];
+					c.tangent_impulse[i] = next_t;
+					apply_impulse(bodies, c, c.tangents[i] * delta_t);
+				}
+			}
+		}
+
+		self.write.clear();
+		for c in cs {
+			self.write.insert(
+				c.key,
+				ContactCache {
+					normal_impulse: c.normal_impulse,
+					tangent_impulse: c.tangent_impulse,
+				},
+			);
+		}
+	}
+
+	/// Одна NGS-итерация. Многообразия должны быть пересчитаны под текущие
+	/// позиции — PhysicsSystem делает это перед каждым вызовом.
+	pub fn solve_position_once(
+		&self,
+		bodies: &mut BodyManager,
+		manifolds: &[ContactManifold],
+		settings: &ContactSettings,
+	) {
+		// Пустой кэш: псевдо-импульсы не связаны с warm starting и не пишутся в кэш.
+		let empty = BTreeMap::new();
+		for c in build(bodies, manifolds, &empty) {
+			let depth = c.penetration - settings.slop;
+			if depth <= Fixed::ZERO || c.k_n <= Fixed::ZERO {
+				continue;
+			}
+			let lambda = (depth / c.k_n).min(settings.slop * Fixed::from_int(64));
+			apply_position_correction(bodies, &c, c.normal * lambda);
+		}
+	}
+
+	/// Jolt: поменять кэши местами в конце шага.
+	pub fn finish(&mut self) {
+		std::mem::swap(&mut self.read, &mut self.write);
+		self.write.clear();
+	}
+}
+
+impl SaveState for ContactConstraintManager {
+	/// Кэш — часть детерминированного состояния: без него реплей с середины
+	/// шага разойдётся по битам. Порядок — sorted BTreeMap по ключу.
+	fn save_state(&self, recorder: &mut StateRecorder) {
+		recorder.write_u32(self.read.len() as u32);
+		for (key, cache) in &self.read {
+			recorder.write_u32(key.a);
+			recorder.write_u32(key.b);
+			recorder.write_u32(key.index as u32);
+			recorder.write_i64(cache.normal_impulse.raw());
+			recorder.write_i64(cache.tangent_impulse[0].raw());
+			recorder.write_i64(cache.tangent_impulse[1].raw());
+		}
+	}
+
+	fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+		let len = recorder.read_u32()? as usize;
+		self.read.clear();
+		self.write.clear();
+		for _ in 0..len {
+			let key = ContactKey {
+				a: recorder.read_u32()?,
+				b: recorder.read_u32()?,
+				index: recorder.read_u32()? as u16,
+			};
+			let cache = ContactCache {
+				normal_impulse: Fixed::from_raw(recorder.read_i64()?),
+				tangent_impulse: [
+					Fixed::from_raw(recorder.read_i64()?),
+					Fixed::from_raw(recorder.read_i64()?),
+				],
+			};
+			self.read.insert(key, cache);
+		}
+		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn cache_roundtrip() {
+		let mut m = ContactConstraintManager::new();
+		let key = ContactKey { a: 3, b: 7, index: 2 };
+		m.write.insert(
+			key,
+			ContactCache { normal_impulse: Fixed::from_f64(1.25), tangent_impulse: [Fixed::ZERO; 2] },
+		);
+		m.finish();
+
+		let mut rec = StateRecorder::new();
+		m.save_state(&mut rec);
+		let mut rec2 = StateRecorder::with_capacity(rec.bytes().len());
+		rec2.write_bytes(rec.bytes());
+		let mut restored = ContactConstraintManager::new();
+		restored.restore_state(&mut rec2).unwrap();
+		assert_eq!(restored.cached(key), m.cached(key));
+		assert!(rec2.is_eof());
+	}
+}

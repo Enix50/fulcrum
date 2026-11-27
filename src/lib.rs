@@ -41,6 +41,7 @@ pub mod mat44;
 pub mod aabox;
 pub mod shapes; // --- Фаза 2: формы коллизий ---
 pub mod narrowphase; // --- Фаза 2: контакты ---
+pub mod solver; // --- Фаза 2: солвер и острова ---
 // --- Фаза 1: сцена, тела, интеграция ---
 pub mod body;
 pub mod body_manager;
@@ -55,6 +56,7 @@ pub use aabox::AABox;
 pub use body::{Body, BodyCreationSettings, BodyId, MotionProperties, MotionType};
 pub use shapes::BoxShape;
 pub use narrowphase::{box_box_manifold, ContactManifold, ContactPoint};
+pub use solver::{ContactCache, ContactConstraintManager, ContactKey, ContactSettings, Islands};
 pub use body_manager::BodyManager;
 pub use broad_phase::{BodyPair, BroadPhase};
 pub use physics_system::{PhysicsSettings, PhysicsSystem};

@@ -1,0 +1,115 @@
+//! Фаза 2: контактный солвер, warm starting и острова на стопке ящиков.
+
+use fulcrum::recorder::{SaveState, StateRecorder};
+use fulcrum::{
+    BodyCreationSettings, BodyId, BoxShape, Fixed, MotionType, PhysicsSystem, Vec3,
+};
+
+/// Guard битов стопки после 600 тиков (контроль детерминизма Фазы 2).
+const STACK_GOLDEN: u64 = 14492532138525991379;
+
+fn add_box(
+    world: &mut PhysicsSystem,
+    motion: MotionType,
+    y: f64,
+    half: f64,
+    mass: f64,
+) -> BodyId {
+    world.create_body(&BodyCreationSettings {
+        motion_type: motion,
+        position: Vec3::new(Fixed::ZERO, Fixed::from_f64(y), Fixed::ZERO),
+        rotation: fulcrum::Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::from_f64(mass),
+        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(half)))),
+        ..Default::default()
+    })
+}
+
+fn make_stack(count: usize) -> (PhysicsSystem, Vec<BodyId>) {
+    let mut world = PhysicsSystem::new();
+    let ground = add_box(&mut world, MotionType::Static, -1.0, 6.0, 0.0);
+    let ground_body = world.bodies.get_mut(ground);
+    ground_body.shape = Some(BoxShape::new(Vec3::new(
+        Fixed::from_int(6),
+        Fixed::from_f64(0.5),
+        Fixed::from_int(6),
+    )));
+    let mut ids = Vec::new();
+    for i in 0..count {
+        ids.push(add_box(&mut world, MotionType::Dynamic, i as f64, 0.5, 1.0));
+    }
+    (world, ids)
+}
+
+#[test]
+fn stack_rests_without_drift_or_overflow() {
+    fulcrum::prim::reset_overflow_count();
+    let (mut world, ids) = make_stack(6);
+    let mut max_cache = 0;
+    for _ in 0..600 {
+        world.step();
+        max_cache = max_cache.max(world.contacts.cache_len());
+    }
+    assert_eq!(fulcrum::prim::overflow_count(), 0, "переполнение в стопке");
+    assert_eq!(world.state_hash(), STACK_GOLDEN, "биты стопки изменились");
+
+    for (i, id) in ids.iter().enumerate() {
+        let y = world.bodies.get(*id).position.y.to_f64();
+        let expected = i as f64;
+        assert!(
+            (y - expected).abs() < 0.05,
+            "ящик {i}: y={y}, ожидалось {expected}"
+        );
+    }
+    assert!(max_cache >= ids.len(), "warm-start кэш должен был заполняться");
+}
+
+#[test]
+fn stack_hash_is_bit_reproducible() {
+    let chain = || {
+        let (mut world, _) = make_stack(5);
+        let mut chain = Vec::new();
+        for step in 0..300 {
+            world.step();
+            if step % 25 == 0 {
+                chain.push(world.state_hash());
+            }
+        }
+        chain
+    };
+    assert_eq!(chain(), chain(), "два прогона стопки разошлись по битам");
+}
+
+#[test]
+fn replay_from_midpoint_is_bit_exact() {
+    let (mut base, _) = make_stack(5);
+    for _ in 0..12 {
+        base.step();
+    }
+    let mut saved = StateRecorder::new();
+    base.save_state(&mut saved);
+
+    let mut expected = Vec::new();
+    for _ in 0..80 {
+        base.step();
+        expected.push(base.state_hash());
+    }
+
+    let (mut replay, _) = make_stack(5);
+    for _ in 0..12 {
+        replay.step();
+    }
+    let mut input = StateRecorder::with_capacity(saved.bytes().len());
+    input.write_bytes(saved.bytes());
+    replay.restore_state(&mut input).unwrap();
+    assert!(input.is_eof(), "снимок прочитан не до конца");
+
+    let mut actual = Vec::new();
+    for _ in 0..80 {
+        replay.step();
+        actual.push(replay.state_hash());
+    }
+    assert_eq!(actual, expected, "реплей с середины разошёлся по битам");
+}

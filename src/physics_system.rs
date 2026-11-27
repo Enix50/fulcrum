@@ -1,10 +1,9 @@
 //! PhysicsSystem — фасад шага симуляции (аналог JPH PhysicsSystem).
 //!
-//! Порядок стадий v0 (последовательно; TODO(phase8): JobSystem-батчи):
-//!   ApplyGravity -> SolveVelocityConstraints(пусто, Фаза 2)
-//!   -> IntegratePositions -> UpdateSleepState.
-//! Broad phase пока не хранит состояние: `collect_pairs()` считает пары по
-//! запросу. TODO(phase2): FindCollisions внутри step() + контактный солвер.
+//! Порядок стадий v2 (последовательно; TODO(phase8): JobSystem-батчи):
+//!   Wake -> Gravity -> Damping -> FindCollisions -> SolveVelocity
+//!   -> IntegratePositions -> SolvePosition(NGS) -> UpdateSleepState.
+//! Broad phase не хранит состояние: `collect_pairs()` считает пары по запросу.
 //!
 //! Времени внутри движка нет: один тик = `FIXED_DT` из корня крейта.
 //! `step()` не принимает аргументов; `advance(elapsed)` вызывается один раз
@@ -17,8 +16,12 @@ use crate::body::{BodyId, MotionType};
 use crate::body_manager::BodyManager;
 use crate::broad_phase::{BodyPair, BroadPhase};
 use crate::hash::{FNV_OFFSET, StableHash};
+use crate::narrowphase::box_box::box_box_manifold;
+use crate::narrowphase::manifold::ContactManifold;
 use crate::prim::Fixed;
+use crate::solver::{ContactConstraintManager, ContactSettings, Islands};
 use crate::quat::Quat;
+use crate::recorder::{SaveState, StateError, StateRecorder};
 use crate::vec3::Vec3;
 use crate::{FIXED_DT, FIXED_DT_RAW, MAX_CATCHUP_TICKS};
 
@@ -31,6 +34,8 @@ pub struct PhysicsSettings {
 	pub sleep_angular_velocity: Fixed,
 	/// Сколько секунд ниже порога — до засыпания.
 	pub sleep_time: Fixed,
+	/// Параметры контактного солвера (трение, slop, итерации).
+	pub contact: ContactSettings,
 }
 
 impl Default for PhysicsSettings {
@@ -40,6 +45,7 @@ impl Default for PhysicsSettings {
 			sleep_linear_velocity: Fixed::from_f64(0.05),
 			sleep_angular_velocity: Fixed::from_f64(0.1),
 			sleep_time: Fixed::from_f64(0.5),
+			contact: ContactSettings::default(),
 		}
 	}
 }
@@ -48,6 +54,9 @@ pub struct PhysicsSystem {
 	pub bodies: BodyManager,
 	pub broad_phase: BroadPhase,
 	pub settings: PhysicsSettings,
+	/// Двойной кэш контактов (warm starting). Не входит в state_hash: чисто
+	/// производное состояние, но сохраняется в StateRecorder для реплеев.
+	pub contacts: ContactConstraintManager,
 	/// Накопленная часть реального времени, ещё не превращённая в тики: [0, FIXED_DT).
 	accumulator: Fixed,
 }
@@ -58,6 +67,7 @@ impl PhysicsSystem {
 			bodies: BodyManager::with_capacity(1024),
 			broad_phase: BroadPhase::new(),
 			settings: PhysicsSettings::default(),
+			contacts: ContactConstraintManager::new(),
 			accumulator: Fixed::ZERO,
 		}
 	}
@@ -68,16 +78,30 @@ impl PhysicsSystem {
 
 	pub fn destroy_body(&mut self, id: BodyId) {
 		self.bodies.destroy_body(id);
+		self.contacts.drop_body(id);
 	}
 
 	/// Один фиксированный тик. Время не принимается: шаг = `FIXED_DT`.
-	/// Детерминизм: порядок обхода тел — порядок слотов (индексы).
+	/// Детерминизм: порядок пар — (a, b) по raw id, порядок точек — сортировка
+	/// в многообразии, порядок тел — слоты BodyManager.
 	pub fn step(&mut self) {
+		self.wake_from_broadphase();
 		self.apply_gravity();
-		// TODO(phase2): SolveVelocityConstraints — контактный солвер.
-		self.integrate_velocities();
+		self.integrate_velocities(); // затухание до солвера, как в Jolt
+
+		let settings = self.settings.contact;
+		let manifolds = self.collect_manifolds();
+		self.contacts.solve_velocity(&mut self.bodies, &manifolds, &settings);
+
 		self.integrate_positions();
-		self.update_sleep_state();
+		// NGS: пересчитываем многообразия под новые позиции на каждую итерацию.
+		for _ in 0..settings.position_iterations {
+			let current = self.collect_manifolds();
+			self.contacts.solve_position_once(&mut self.bodies, &current, &settings);
+		}
+
+		self.update_sleep_state(&manifolds);
+		self.contacts.finish();
 	}
 
 	/// Граница с реальным временем: один вызов на кадр. Внутрь движка dt не уходит.
@@ -146,17 +170,71 @@ impl PhysicsSystem {
 			let omega = Quat::new(av.x, av.y, av.z, Fixed::ZERO);
 			let dq = omega.mul(body.rotation) * half_dt;
 			body.rotation = (body.rotation + dq).normalized();
-			// Bounds: локальные bounds тела + позиция (без поворота — TODO(phase2)).
+			// Bounds из формы (8 углов с поворотом) или запасных локальных.
 			let bounds = body.compute_world_bounds();
 			body.world_bounds = bounds;
 		}
 	}
 
-	/// Сон v0: скалярный таймер. TODO(phase2): алгоритм Jolt — близость
-	/// bounding-сфер к положению N шагов назад; пробуждение соседей по парам.
-	fn update_sleep_state(&mut self) {
+	/// Пробуждение по бродфазе: спящее динамическое тело, пересекающее активное,
+	/// просыпается до узкой фазы. Порядок пар детерминирован.
+	fn wake_from_broadphase(&mut self) {
+		let mut pairs = Vec::new();
+		self.collect_pairs(&mut pairs);
+		for pair in pairs {
+			let a_active = self.bodies.get(pair.a).is_active;
+			let b_active = self.bodies.get(pair.b).is_active;
+			let a_dyn = self.bodies.get(pair.a).is_dynamic();
+			let b_dyn = self.bodies.get(pair.b).is_dynamic();
+			if a_active && !b_active && b_dyn {
+				let b = self.bodies.get_mut(pair.b);
+				b.is_active = true;
+				b.motion.as_mut().expect("динамическое тело без motion").sleep_timer = Fixed::ZERO;
+			} else if b_active && !a_active && a_dyn {
+				let a = self.bodies.get_mut(pair.a);
+				a.is_active = true;
+				a.motion.as_mut().expect("динамическое тело без motion").sleep_timer = Fixed::ZERO;
+			}
+		}
+	}
+
+	/// Пары → многообразия. Статичные пары и пары спящих тел не решаем.
+	pub fn collect_manifolds(&self) -> Vec<ContactManifold> {
+		let mut pairs = Vec::new();
+		self.collect_pairs(&mut pairs);
+		let mut out = Vec::with_capacity(pairs.len());
+		for pair in pairs {
+			let a = self.bodies.get(pair.a);
+			let b = self.bodies.get(pair.b);
+			if !a.is_active && !b.is_active {
+				continue;
+			}
+			if !a.is_dynamic() && !b.is_dynamic() {
+				continue;
+			}
+			if let Some(m) = box_box_manifold(a, b) {
+				out.push(m);
+			}
+		}
+		out
+	}
+
+	/// Сон по островам: всё дерево засыпает только когда все его тела готовы.
+	/// Для одиночного тела повторяет v0 побитно (golden Фазы 1 не сдвигается).
+	fn update_sleep_state(&mut self, manifolds: &[ContactManifold]) {
+		let mut islands = Islands::new(self.bodies.slot_len());
+		for m in manifolds {
+			let a = self.bodies.get(m.a);
+			let b = self.bodies.get(m.b);
+			if a.is_active && b.is_active && a.is_dynamic() && b.is_dynamic() {
+				islands.union(a.id.index(), b.id.index());
+			}
+		}
+
 		let lv2 = self.settings.sleep_linear_velocity * self.settings.sleep_linear_velocity;
 		let av2 = self.settings.sleep_angular_velocity * self.settings.sleep_angular_velocity;
+		let slots = self.bodies.slot_len();
+		let mut ready = vec![true; slots];
 		for body in self.bodies.iter_mut() {
 			if !body.is_active {
 				continue;
@@ -165,16 +243,35 @@ impl PhysicsSystem {
 				Some(m) => m,
 				None => continue,
 			};
-			let quiet = motion.linear_velocity.length_squared() < lv2 && motion.angular_velocity.length_squared() < av2;
+			let quiet = motion.linear_velocity.length_squared() < lv2
+				&& motion.angular_velocity.length_squared() < av2;
 			if quiet {
 				motion.sleep_timer = motion.sleep_timer + FIXED_DT;
-				if motion.sleep_timer >= self.settings.sleep_time {
-					body.is_active = false;
-					motion.linear_velocity = Vec3::zero();
-					motion.angular_velocity = Vec3::zero();
-				}
 			} else {
 				motion.sleep_timer = Fixed::ZERO;
+			}
+			ready[body.id.index() as usize] =
+				quiet && motion.sleep_timer >= self.settings.sleep_time;
+		}
+
+		let mut island_ready = vec![true; slots];
+		for body in self.bodies.iter() {
+			if !body.is_active || !body.is_dynamic() {
+				continue;
+			}
+			let root = islands.root(body.id.index()) as usize;
+			island_ready[root] &= ready[body.id.index() as usize];
+		}
+		for body in self.bodies.iter_mut() {
+			if !body.is_active || !body.is_dynamic() {
+				continue;
+			}
+			let root = islands.root(body.id.index()) as usize;
+			if island_ready[root] {
+				body.is_active = false;
+				let m = body.motion.as_mut().expect("динамическое тело без motion");
+				m.linear_velocity = Vec3::zero();
+				m.angular_velocity = Vec3::zero();
 			}
 		}
 	}
@@ -199,5 +296,22 @@ impl PhysicsSystem {
 impl Default for PhysicsSystem {
 	fn default() -> Self {
 		Self::new()
+	}
+}
+
+impl SaveState for PhysicsSystem {
+	/// Снимок для реплея/rollback. Настройки и формы — статическая конфигурация
+	/// сцены, они воссоздаются до restore_state. Накопитель времени сохраняется.
+	fn save_state(&self, recorder: &mut StateRecorder) {
+		self.bodies.save_state(recorder);
+		self.contacts.save_state(recorder);
+		self.accumulator.save_state(recorder);
+	}
+
+	fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+		self.bodies.restore_state(recorder)?;
+		self.contacts.restore_state(recorder)?;
+		self.accumulator.restore_state(recorder)?;
+		Ok(())
 	}
 }
