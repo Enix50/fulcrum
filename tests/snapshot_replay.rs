@@ -13,6 +13,14 @@
 //! `4` — capsule (i64 half_height, i64 radius), `5` — hull (u32 count, 3×i64 на
 //! точку), после чего `u32 len` и байты `StateRecorder` из `PhysicsSystem`.
 //! Рядом пишется текстовый файл для визуального осмотра позиций.
+//!
+//! Дополнительные переменные:
+//! `FULCRUM_SNAPSHOT_STEPS` — число тиков (по умолчанию 600);
+//! `FULCRUM_SNAPSHOT_BODY` — индекс тела для траектории (по умолчанию 6);
+//! `FULCRUM_SNAPSHOT_ONLY=0,1,6` — оставить только перечисленные тела,
+//! обнулив остальные (дыры и raw id сохраняются, ключи кэша не сдвигаются);
+//! `FULCRUM_SNAPSHOT_TRACE_CONTACTS=1` — печать нормали, точек и импульсов;
+//! `FULCRUM_SNAPSHOT_DUMP=1` — печать точного состояния тела трассировки.
 
 use fulcrum::recorder::{SaveState, StateRecorder};
 use fulcrum::{
@@ -80,6 +88,8 @@ fn replay(
 	steps: usize,
 	trace_body: usize,
 	verbose: bool,
+	only: Option<&[usize]>,
+	trace_contacts: bool,
 ) -> (u64, Vec<(usize, Vec3, Fixed, Fixed)>) {
 	let mut w = PhysicsSystem::new();
 	for shape in shapes {
@@ -89,8 +99,28 @@ fn replay(
 	recorder.write_bytes(state);
 	w.restore_state(&mut recorder).expect("restore_state");
 	assert!(recorder.is_eof(), "состояние не дочитано");
+	// Для разбора редкой сцены оставляем только нужные тела: остальные
+	// обнуляем, сохраняя слоты и raw id, чтобы ключи contact cache не сдвинулись.
+	if let Some(keep) = only {
+		for (index, body) in w.bodies.iter_mut().enumerate() {
+			if !keep.contains(&index) {
+				body.motion = None;
+				body.is_active = false;
+			}
+		}
+	}
 	if verbose {
 		println!("старт: hash={:#018x}, тел={}", w.state_hash(), w.bodies.len());
+		if std::env::var("FULCRUM_SNAPSHOT_DUMP").as_deref() == Ok("1") {
+			let b = w.bodies.iter().nth(trace_body).expect("тело трассировки");
+			let (v, av) = b.motion.map(|m| (m.linear_velocity, m.angular_velocity))
+				.unwrap_or((Vec3::zero(), Vec3::zero()));
+			println!("DUMP {trace_body}: p=({:.12},{:.12},{:.12}) q=({:.12},{:.12},{:.12},{:.12}) v=({:.12},{:.12},{:.12}) w=({:.12},{:.12},{:.12})",
+				b.position.x.to_f64(), b.position.y.to_f64(), b.position.z.to_f64(),
+				b.rotation.x.to_f64(), b.rotation.y.to_f64(), b.rotation.z.to_f64(), b.rotation.w.to_f64(),
+				v.x.to_f64(), v.y.to_f64(), v.z.to_f64(),
+				av.x.to_f64(), av.y.to_f64(), av.z.to_f64());
+		}
 	}
 	let mut samples = Vec::new();
 	for step in 0..steps {
@@ -99,6 +129,33 @@ fn replay(
 		let dt = t0.elapsed();
 		if verbose && step < 30 {
 			println!("шаг {step}: dt={dt:?}");
+		}
+		if trace_contacts {
+			let id = w.bodies.iter().nth(trace_body).expect("тело трассировки").id;
+			let ms = w.collect_manifolds().into_iter()
+				.filter(|m| m.a == id || m.b == id)
+				.map(|m| {
+					let key = fulcrum::ContactKey { a: m.a.raw(), b: m.b.raw(), index: 0 };
+					let c = w.contacts.cached(key);
+					let pts = m.points.iter().map(|p| format!("({:.3},{:.3},{:.3};d={:.4})",
+						p.position.x.to_f64(), p.position.y.to_f64(), p.position.z.to_f64(),
+						p.penetration.to_f64())).collect::<Vec<_>>().join(" ");
+					format!("{} n=({:.3},{:.3},{:.3}) pts={} [{}] J=({:.4},{:.4},{:.4})",
+						if m.a == id { "toB" } else { "toA" },
+						m.normal.x.to_f64(), m.normal.y.to_f64(), m.normal.z.to_f64(),
+						m.points.len(), pts,
+						c.map(|c| c.normal_impulse.to_f64()).unwrap_or(-1.0),
+						c.map(|c| c.tangent_impulse[0].to_f64()).unwrap_or(-1.0),
+						c.map(|c| c.tangent_impulse[1].to_f64()).unwrap_or(-1.0))
+				})
+				.collect::<Vec<_>>().join(" | ");
+			let b = w.bodies.iter().nth(trace_body).expect("тело трассировки");
+			let (lv, av) = b.motion.map(|m| (m.linear_velocity, m.angular_velocity))
+				.unwrap_or((Vec3::zero(), Vec3::zero()));
+			println!("TRACE {step}: p=({:.4},{:.4},{:.4}) q=({:.4},{:.4},{:.4},{:.4}) v2={:.6} w2={:.6} contacts=[{ms}]",
+				b.position.x.to_f64(), b.position.y.to_f64(), b.position.z.to_f64(),
+				b.rotation.x.to_f64(), b.rotation.y.to_f64(), b.rotation.z.to_f64(), b.rotation.w.to_f64(),
+				lv.length_squared().to_f64(), av.length_squared().to_f64());
 		}
 		if step % 10 == 0 || step + 1 == steps {
 			let body = w.bodies.iter().nth(trace_body).expect("тело трассировки");
@@ -127,9 +184,13 @@ fn replay_snapshot_from_demo() {
 		.ok().and_then(|s| s.parse().ok()).unwrap_or(600);
 	let trace_body: usize = std::env::var("FULCRUM_SNAPSHOT_BODY")
 		.ok().and_then(|s| s.parse().ok()).unwrap_or(6);
+	let only = std::env::var("FULCRUM_SNAPSHOT_ONLY").ok().map(|s| {
+		s.split(',').filter_map(|v| v.trim().parse().ok()).collect::<Vec<usize>>()
+	});
+	let trace_contacts = std::env::var("FULCRUM_SNAPSHOT_TRACE_CONTACTS").as_deref() == Ok("1");
 
-	let (hash_a, samples_a) = replay(&shapes, &state, steps, trace_body, true);
-	let (hash_b, samples_b) = replay(&shapes, &state, steps, trace_body, false);
+	let (hash_a, samples_a) = replay(&shapes, &state, steps, trace_body, true, only.as_deref(), trace_contacts);
+	let (hash_b, samples_b) = replay(&shapes, &state, steps, trace_body, false, only.as_deref(), false);
 	println!("финал: hash_a={hash_a:#018x} hash_b={hash_b:#018x}");
 	assert_eq!(hash_a, hash_b, "реплей не бит-детерминирован");
 	assert_eq!(samples_a, samples_b);

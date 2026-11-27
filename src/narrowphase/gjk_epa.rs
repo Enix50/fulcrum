@@ -406,16 +406,57 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
     Some((n, depth, point))
 }
 
+/// Контакты оболочки с кубом: если к опорной плоскости куба одновременно
+/// ближе несколько вершин ребра оболочки, каждая даёт свою точку. Один контакт
+/// переключался между вершинами и раскачивал тело на ребре.
+fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) -> Vec<ContactPoint> {
+    let vertices = flat_vertices(a.shape, a.local_bounds);
+    if vertices.is_empty() {
+        return vec![ContactPoint::new(fallback, depth)];
+    }
+    let world: Vec<Vec3> = vertices.iter()
+        .map(|p| a.rotation.rotate_vec3(*p) + a.position)
+        .collect();
+    let dists: Vec<Fixed> = world.iter().map(|p| p.dot(n)).collect();
+    let max = dists.iter().copied().fold(dists[0], |m, d| if d > m { d } else { m });
+    let b_plane = world_support(b, -n).dot(n);
+    let face_eps = Fixed::from_f64(0.1); // 10 см: ребро почти горизонтально
+    let mut out = Vec::new();
+    for (p, d) in world.iter().zip(dists.iter()) {
+        if *d < max - face_eps {
+            continue;
+        }
+        let pen = *d - b_plane;
+        if pen <= Fixed::ZERO {
+            continue;
+        }
+        // Проекция вершины на опорную плоскость куба: как и в одиночном
+        // контакте, она даёт непрерывный рычаг; обрезание по грани ломает
+        // равновесие hull на двух кубах (тест two supports).
+        out.push(ContactPoint::new(*p - n * pen, pen));
+    }
+    if out.is_empty() {
+        vec![ContactPoint::new(fallback, depth)]
+    } else {
+        out
+    }
+}
+
 /// Коллизия двух выпуклых тел через общий путь. Нормаль всегда от A к B,
 /// точка контакта — на поверхности B (у плоских форм — под геометрией A).
 pub fn convex_convex_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     let points = gjk(a, b)?;
     let (n, penetration, point) = epa(a, b, &points)?;
+    let points = if matches!((a.shape, b.shape), (Some(Shape::ConvexHull(_)), Some(Shape::Box(_)))) {
+        hull_box_points(a, b, n, penetration, point)
+    } else {
+        vec![ContactPoint::new(point, penetration)]
+    };
     Some(ContactManifold {
         a: a.id,
         b: b.id,
         normal: n,
-        points: vec![ContactPoint::new(point, penetration)],
+        points,
     })
 }
 
