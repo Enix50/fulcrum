@@ -40,6 +40,7 @@ pub mod quat;
 pub mod mat44;
 pub mod aabox;
 pub mod shapes; // --- Фаза 2: формы коллизий ---
+pub mod narrowphase; // --- Фаза 2: контакты ---
 // --- Фаза 1: сцена, тела, интеграция ---
 pub mod body;
 pub mod body_manager;
@@ -52,7 +53,8 @@ pub use quat::Quat;
 pub use mat44::Mat44;
 pub use aabox::AABox;
 pub use body::{Body, BodyCreationSettings, BodyId, MotionProperties, MotionType};
-pub use shapes::{BoxShape};
+pub use shapes::BoxShape;
+pub use narrowphase::{box_box_manifold, ContactManifold, ContactPoint};
 pub use body_manager::BodyManager;
 pub use broad_phase::{BodyPair, BroadPhase};
 pub use physics_system::{PhysicsSettings, PhysicsSystem};
