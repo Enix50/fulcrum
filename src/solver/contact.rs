@@ -16,6 +16,7 @@ use crate::narrowphase::manifold::ContactManifold;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
+use crate::shapes::ShapeType;
 use crate::vec3::Vec3;
 use crate::FIXED_DT;
 
@@ -39,6 +40,14 @@ impl Default for ContactCache {
 		Self { normal_impulse: Fixed::ZERO, tangent_impulse: [Fixed::ZERO; 2] }
 	}
 }
+
+/// Глубокое перекрытие (спавн тел в одной точке) не должно уходить в скорость:
+/// баумгарт давал до 4 м/с и «выстреливал» тела, добавляя ~4 Дж кинетики.
+/// Политика включается только для общих форм (hull/capsule), чтобы не сдвинуть
+/// golden-хеши старых сцен на box/sphere; глубокую часть разбирает NGS.
+const DEEP_OVERLAP: Fixed = Fixed::from_f64(0.05);
+const DEEP_BIAS_CAP: Fixed = Fixed::from_f64(0.5);
+const DEEP_POSITION_CAP: Fixed = Fixed::from_f64(0.05);
 
 /// Параметры солвера. Политика v0: трение 0.5, упругость выключена (стек),
 /// slop 1 мм, баумгарт 0.2, мягкий шаг на малых проникновениях.
@@ -97,6 +106,9 @@ struct Constraint {
 	/// Сколько точек в многообразии: NGS делит коррекцию поровну между ними,
 	/// иначе 4 точки с одинаковой глубиной дают 4-кратное разведение тел.
 	n_points: usize,
+	/// Пара с общей формой: для неё глубокое перекрытие разбирается позиционно.
+	/// Для box/sphere/plane политика прежняя (сохранение golden-хешей).
+	deep_policy: bool,
 }
 
 /// I⁻¹ в мире: поворот в локальную систему, диагональное масштабирование,
@@ -153,6 +165,10 @@ fn build(
 	let mut out = Vec::new();
 	for m in manifolds {
 		let (ba, bb) = (bodies.get(m.a), bodies.get(m.b));
+		let general = |body: &Body| matches!(
+			body.shape.map(|s| s.shape_type()),
+			Some(ShapeType::ConvexHull | ShapeType::Capsule));
+		let deep_policy = general(ba) || general(bb);
 		let n = m.normal.normalized();
 		let tangents = tangent_basis(n);
 		let (ima, iia) = inertia_of(ba);
@@ -188,6 +204,7 @@ fn build(
 				normal_impulse: cached.normal_impulse,
 				tangent_impulse: cached.tangent_impulse,
 				n_points: m.points.len(),
+				deep_policy,
 			});
 		}
 	}
@@ -298,7 +315,12 @@ impl ContactConstraintManager {
 				} else {
 					Fixed::ZERO
 				};
-				let bias = (baum + restitution).min(settings.max_bias);
+				let cap = if c.deep_policy && c.penetration > DEEP_OVERLAP {
+					DEEP_BIAS_CAP
+				} else {
+					settings.max_bias
+				};
+				let bias = (baum + restitution).min(cap);
 				let k = if c.penetration <= settings.slop { c.k_n + settings.softness } else { c.k_n };
 				let lambda = (bias - vn) / k;
 				let next = (c.normal_impulse + lambda).max(Fixed::ZERO);
@@ -349,7 +371,12 @@ impl ContactConstraintManager {
 				continue;
 			}
 			let share = Fixed::from_int(c.n_points as i64);
-			let lambda = (depth / c.k_n / share).min(settings.slop * Fixed::from_int(8));
+			let cap = if c.deep_policy && depth > DEEP_OVERLAP {
+				DEEP_POSITION_CAP
+			} else {
+				settings.slop * Fixed::from_int(8)
+			};
+			let lambda = (depth / c.k_n / share).min(cap);
 			apply_position_correction(bodies, &c, c.normal * lambda);
 		}
 	}

@@ -35,8 +35,8 @@ fn world_support(body: &Body, dir: Vec3) -> Vec3 {
 }
 
 /// Опорная точка разности Минковского плюс соответствующая точка B.
-/// `pb` — support B по −n, то есть точка на поверхности B, обращённой к A;
-/// она становится контактом general-пути.
+/// `pb` — support B по −n, точка на поверхности B, обращённой к A.
+/// Точка general-контакта уточняется позже в `epa`.
 #[derive(Clone, Copy)]
 struct SupportPoint {
     p: Vec3,
@@ -239,6 +239,81 @@ fn nearest_hull_face(points: &[SupportPoint]) -> Option<Face> {
     None
 }
 
+/// Вершины опорной грани B на языке локальных координат. У куба — восемь
+/// углов, у оболочки — заданное облако; остальные формы гладкие.
+fn flat_vertices(shape: Option<Shape>, bounds_local: crate::aabox::AABox) -> Vec<Vec3> {
+    match shape {
+        Some(Shape::Box(box_shape)) => {
+            let h = box_shape.half_extents;
+            let mut out = Vec::with_capacity(8);
+            for sx in [-Fixed::ONE, Fixed::ONE] {
+                for sy in [-Fixed::ONE, Fixed::ONE] {
+                    for sz in [-Fixed::ONE, Fixed::ONE] {
+                        out.push(Vec3::new(h.x * sx, h.y * sy, h.z * sz));
+                    }
+                }
+            }
+            out
+        }
+        Some(Shape::ConvexHull(hull)) => hull.points().to_vec(),
+        None => {
+            let h = bounds_local.extent() * Fixed::HALF;
+            let mut out = Vec::with_capacity(8);
+            for sx in [-Fixed::ONE, Fixed::ONE] {
+                for sy in [-Fixed::ONE, Fixed::ONE] {
+                    for sz in [-Fixed::ONE, Fixed::ONE] {
+                        out.push(Vec3::new(h.x * sx, h.y * sy, h.z * sz));
+                    }
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Ближайшая точка на опорной грани B (support по `dir`) к `target`.
+/// Проекция на бесконечную плоскость уводила контакт на 1.3 м выше оболочки
+/// при наклонённой normal — солвер получал огромный рычаг и выбрасывал тело.
+fn closest_on_support_face(b: &Body, dir: Vec3, target: Vec3) -> Vec3 {
+    let vertices = flat_vertices(b.shape, b.local_bounds);
+    if vertices.is_empty() {
+        return target;
+    }
+    let world: Vec<_> = vertices.iter()
+        .map(|p| b.rotation.rotate_vec3(*p) + b.position)
+        .collect();
+    let dists: Vec<_> = world.iter().map(|p| p.dot(dir)).collect();
+    let max = dists.iter().copied().fold(dists[0], |a, d| if d > a { d } else { a });
+    let face_eps = Fixed::from_raw(64); // ~1 мм: запас на ошибку normal
+    let face: Vec<_> = world.iter().zip(dists.iter())
+        .filter(|(_, d)| **d >= max - face_eps)
+        .map(|(p, _)| *p)
+        .collect();
+    if face.is_empty() {
+        return target;
+    }
+    let mut best = face[0];
+    let mut best_len = (target - best).length_squared();
+    for (i, a) in face.iter().enumerate() {
+        for b2 in face.iter().skip(i + 1) {
+            let edge = *b2 - *a;
+            let len2 = edge.length_squared();
+            if len2 <= Fixed::ZERO {
+                continue;
+            }
+            let t = ((target - *a).dot(edge) / len2).clamp(Fixed::ZERO, Fixed::ONE);
+            let q = *a + edge * t;
+            let l = (target - q).length_squared();
+            if l < best_len {
+                best = q;
+                best_len = l;
+            }
+        }
+    }
+    best
+}
+
 /// EPA-часть: расширяем оболочку опорной точкой в направлении ближайшей
 /// грани. Лучшая нормаль запоминается по depth (один support на итерацию):
 /// последующие грани могут выродиться при заполнении облака.
@@ -297,30 +372,36 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
     if depth <= Fixed::ZERO {
         return None;
     }
-    // У плоских форм (box, hull) опора по −n — целая грань. Один только `pb`
-    // даёт произвольную вершину этой грани: при лёгком повороте она прыгает
-    // на другую сторону тела и рычаг момента «раскачивает» опору. Берём
-    // проекцию опорной точки A на опорную плоскость B (pa = p + pb, сдвиг
-    // на depth вдоль −n): точка лежит под геометрией A и движется непрерывно.
-    // У сферы/капсулы опора — гладкая точка: тангенциальный сдвиг увёл бы её
-    // с поверхности, поэтому там остаётся `pb`. Середина (pa + pb)/2 уходит
-    // внутрь обоих тел и тоже «выбрасывает» тела.
-    let flat_support_b = !matches!(b.shape, Some(Shape::Sphere(_) | Shape::Capsule(_)));
-    let point = if flat_support_b {
-        if let Some(s) = refined_support {
-            s.p + s.pb - n * depth
+    // Барицентрики лучшей грани EPA дают точки опорных областей A и B. Они
+    // движутся непрерывно при повороте, в отличие от одной опорной вершины.
+    let w = Fixed::ONE - face.u - face.v;
+    let pa_face = (points[face.i].p + points[face.i].pb) * w
+        + (points[face.j].p + points[face.j].pb) * face.u
+        + (points[face.k].p + points[face.k].pb) * face.v;
+    let pb_face = points[face.i].pb * w + points[face.j].pb * face.u + points[face.k].pb * face.v;
+    // У плоских форм (box, hull) опора по −n — целая грань. Для оболочки
+    // проекция на бесконечную плоскость уводила контакт на 1.3 м за пределы
+    // треугольной грани, и солвер выбрасывал тело огромным рычагом; одна
+    // опорная вершина прыгала по углам. Кладём точку на реальную грань B —
+    // ближе к опорной области A. У куба грань осевая, прежняя проекция
+    // сохранена: она не сдвигает демо-сцены hull/box.
+    // У сферы/капсулы опора гладкая: тангенциальный сдвиг увёл бы точку с
+    // поверхности, поэтому там остаётся опорная точка B.
+    let smooth_support_b = matches!(b.shape, Some(Shape::Sphere(_) | Shape::Capsule(_)));
+    let point = if smooth_support_b {
+        if let Some(s) = refined_support { s.pb } else { pb_face }
+    } else if matches!(b.shape, Some(Shape::Box(_))) {
+        // Опорная плоскость куба фиксирована: проекция pa на неё даёт
+        // непрерывный рычаг и при одиночном контакте на перевисе.
+        let (pa, b_plane) = if let Some(s) = refined_support {
+            (s.p + s.pb, (s.pb - b.position).dot(n))
         } else {
-            let w = Fixed::ONE - face.u - face.v;
-            let pa = (points[face.i].p + points[face.i].pb) * w
-                + (points[face.j].p + points[face.j].pb) * face.u
-                + (points[face.k].p + points[face.k].pb) * face.v;
-            pa - n * depth
-        }
-    } else if let Some(s) = refined_support {
-        s.pb
+            (pa_face, (pb_face - b.position).dot(n))
+        };
+        pa - n * (pa.dot(n) - b.position.dot(n) - b_plane)
     } else {
-        let w = Fixed::ONE - face.u - face.v;
-        points[face.i].pb * w + points[face.j].pb * face.u + points[face.k].pb * face.v
+        let pa = if let Some(s) = refined_support { s.p + s.pb } else { pa_face };
+        closest_on_support_face(b, -n, pa)
     };
     Some((n, depth, point))
 }
