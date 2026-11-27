@@ -20,7 +20,7 @@ pub const MAX_BODY_INDEX: u32 = 0x00FF_FFFF;
 
 /// Идентификатор тела. Биты: [generation:8 | index:24].
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct BodyId(pub u32); // пока что pub так как без этого не собирается
+pub struct BodyId(u32);
 
 impl BodyId {
 	pub const INVALID: Self = Self(u32::MAX);
@@ -29,6 +29,13 @@ impl BodyId {
 	pub const fn new(index: u32, generation: u8) -> Self {
 		assert!(index <= MAX_BODY_INDEX, "BodyId: index за пределами 24 бит");
 		Self(((generation as u32) << 24) | index)
+	}
+
+	/// Упакованное значение [generation:8 | index:24] — для детерминированной
+	/// сортировки пар. Поле закрыто: некорректный generation нельзя сконструировать.
+	#[inline]
+	pub const fn raw(self) -> u32 {
+		self.0
 	}
 
 	#[inline]

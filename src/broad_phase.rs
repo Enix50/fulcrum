@@ -35,13 +35,13 @@ impl BroadPhase {
                 let (a, b) = (bodies[i], bodies[j]);
                 if a.world_bounds.intersects(&b.world_bounds) {
                     // Меньший id первым — детерминированный порядок пар.
-                    let (first, second) = if a.id.0 <= b.id.0 { (a.id, b.id) } else { (b.id, a.id) };
+                    let (first, second) = if a.id.raw() <= b.id.raw() { (a.id, b.id) } else { (b.id, a.id) };
                     out.push(BodyPair { a: first, b: second });
                 }
             }
         }
         // Сортировка по (a, b): порядок пар — часть детерминизма (план, Фаза 8).
-        out.sort_by_key(|p| (p.a.0, p.b.0));
+        out.sort_by_key(|p| (p.a.raw(), p.b.raw()));
     }
 
     /// Тела, чьи bounds пересекают запрос (для пробуждения и будущих кастов).

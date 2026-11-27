@@ -160,24 +160,28 @@ impl<const FRAC_BITS: u8> Q64<FRAC_BITS> {
     // --- точная арифметика: паника debug / счётчик+wrap release ---
 
     #[inline]
-    pub const fn mul(self, rhs: Self) -> Self {
+    pub fn mul(self, rhs: Self) -> Self {
         let wide = (self.0 as i128) * (rhs.0 as i128);
         let result = wide >> FRAC_BITS;
         if cfg!(debug_assertions) {
             assert!(result >= i64::MIN as i128 && result <= i64::MAX as i128,
                 "Q64: переполнение умножения");
+        } else if result < i64::MIN as i128 || result > i64::MAX as i128 {
+            count_overflow();
         }
         Self(result as i64)
     }
 
     #[inline]
-    pub const fn div(self, rhs: Self) -> Self {
+    pub fn div(self, rhs: Self) -> Self {
         assert!(rhs.0 != 0, "Q64: деление на ноль — явный фейл вместо Inf");
         let wide = (self.0 as i128) << FRAC_BITS;
         let result = wide / (rhs.0 as i128);
         if cfg!(debug_assertions) {
             assert!(result >= i64::MIN as i128 && result <= i64::MAX as i128,
                 "Q64: переполнение деления");
+        } else if result < i64::MIN as i128 || result > i64::MAX as i128 {
+            count_overflow();
         }
         Self(result as i64)
     }
@@ -211,12 +215,18 @@ impl<const FRAC_BITS: u8> Q64<FRAC_BITS> {
     #[inline]
     pub fn mul_add(self, a: Self, b: Self) -> Self {
         let wide = ((a.0 as i128 * self.0 as i128) >> FRAC_BITS) + b.0 as i128;
-        Self(i64::try_from(wide).expect("Q64: переполнение в mul_add"))
+        if cfg!(debug_assertions) {
+            assert!(wide >= i64::MIN as i128 && wide <= i64::MAX as i128,
+                "Q64: переполнение в mul_add");
+        } else if wide < i64::MIN as i128 || wide > i64::MAX as i128 {
+            count_overflow();
+        }
+        Self(wide as i64)
     }
 
-    /// sin/cos: LUT живёт в Q48.16 — конверсия туда-обратно.
-    /// TODO(phase0): для FRAC != 16 точность ограничена форматом LUT;
-    /// при появлении пользователей трига в других форматах — пересмотреть.
+    /// sin/cos: LUT живёт в Q48.16 — конверсия туда-обратно. Политика зафиксирована:
+    /// одна таблица на все форматы, сужение к FRAC < 16 имеет точность LUT.
+    /// Новые LUT под другие форматы не планируются.
     #[inline]
     pub fn sin(self) -> Self {
         let x16 = self.to_fraction::<16>();
@@ -420,24 +430,28 @@ impl<const FRAC_BITS: u8> Q32<FRAC_BITS> {
     }
 
     #[inline]
-    pub const fn mul(self, rhs: Self) -> Self {
+    pub fn mul(self, rhs: Self) -> Self {
         let wide = (self.0 as i64) * (rhs.0 as i64);
         let result = wide >> FRAC_BITS;
         if cfg!(debug_assertions) {
             assert!(result >= i32::MIN as i64 && result <= i32::MAX as i64,
                 "Q32: переполнение умножения");
+        } else if result < i32::MIN as i64 || result > i32::MAX as i64 {
+            count_overflow();
         }
         Self(result as i32)
     }
 
     #[inline]
-    pub const fn div(self, rhs: Self) -> Self {
+    pub fn div(self, rhs: Self) -> Self {
         assert!(rhs.0 != 0, "Q32: деление на ноль — явный фейл вместо Inf");
         let wide = (self.0 as i64) << FRAC_BITS;
         let result = wide / (rhs.0 as i64);
         if cfg!(debug_assertions) {
             assert!(result >= i32::MIN as i64 && result <= i32::MAX as i64,
                 "Q32: переполнение деления");
+        } else if result < i32::MIN as i64 || result > i32::MAX as i64 {
+            count_overflow();
         }
         Self(result as i32)
     }
@@ -464,7 +478,13 @@ impl<const FRAC_BITS: u8> Q32<FRAC_BITS> {
     #[inline]
     pub fn mul_add(self, a: Self, b: Self) -> Self {
         let wide = ((a.0 as i64 * self.0 as i64) >> FRAC_BITS) + b.0 as i64;
-        Self(i32::try_from(wide).expect("Q32: переполнение в mul_add"))
+        if cfg!(debug_assertions) {
+            assert!(wide >= i32::MIN as i64 && wide <= i32::MAX as i64,
+                "Q32: переполнение в mul_add");
+        } else if wide < i32::MIN as i64 || wide > i32::MAX as i64 {
+            count_overflow();
+        }
+        Self(wide as i32)
     }
 
     /// Между дробностями Q32. Сужение — арифметический сдвиг (floor).
@@ -670,5 +690,49 @@ mod tests {
         let v: Q32<16> = Q32::from_f64(2.5);
         assert_eq!(v * Q32::from_f64(2.0), Q32::from_f64(5.0));
         assert!((v.sqrt().to_f64() - 2.5f64.sqrt()).abs() < 1e-4);
+    }
+
+    // Точные операции: debug — паника, release — счётчик + wrap. Биты в
+    // непереполненном диапазоне не меняются (guard: mixed_ops_chain_is_bit_exact).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "переполнение умножения")]
+    fn mul_overflow_panics_in_debug() {
+        let _ = Fixed::MAX * Fixed::from_int(2);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "переполнение деления")]
+    fn div_overflow_panics_in_debug() {
+        let _ = Fixed::from_raw(i64::MAX).div(Fixed::from_raw(1));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "переполнение в mul_add")]
+    fn mul_add_overflow_panics_in_debug() {
+        let _ = Fixed::MAX.mul_add(Fixed::from_int(2), Fixed::ZERO);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn exact_ops_count_overflow_in_release() {
+        reset_overflow_count();
+        let doubled = Fixed::from_int(2);
+        let expected_mul = ((Fixed::MAX.raw() as i128 * doubled.raw() as i128) >> 16) as i64;
+        let expected_div = ((i64::MAX as i128) << 16) as i64;
+        let expected_fused = ((doubled.raw() as i128 * Fixed::MAX.raw() as i128) >> 16) as i64;
+
+        assert_eq!((Fixed::MAX * doubled).raw(), expected_mul);
+        assert_eq!(Fixed::from_raw(i64::MAX) / Fixed::from_raw(1), Fixed::from_raw(expected_div));
+        assert_eq!(Fixed::MAX.mul_add(doubled, Fixed::ZERO).raw(), expected_fused);
+        assert_eq!(overflow_count(), 3, "три точные операции должны посчитать переполнение");
+
+        let q: Q32<16> = Q32::from_raw(i32::MAX);
+        let _ = q * Q32::from_int(2);
+        let _ = Q32::<16>::from_raw(i32::MAX).div(Q32::<16>::from_raw(1));
+        let _ = q.mul_add(Q32::from_int(2), Q32::ZERO);
+        assert_eq!(overflow_count(), 6, "Q32 считает переполнение в тем же счётчике");
     }
 }

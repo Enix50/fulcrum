@@ -11,15 +11,15 @@
 
 use crate::trig_table::SIN_TABLE;
 
-pub(crate) const STEPS: i64 = 1024; // шагов LUT на π/2
+pub const STEPS: i64 = 1024; // шагов LUT на π/2
 /// 2π в Q48.16: round(2π · 65536) = 411775. Квантование — сознательно:
 /// дальнейшая математика опирается только на эту целую константу.
-pub(crate) const TWO_PI_RAW: i64 = 411775;
-pub(crate) const QUARTER_RAW: i64 = TWO_PI_RAW / 4;
+pub const TWO_PI_RAW: i64 = 411775;
+pub const QUARTER_RAW: i64 = TWO_PI_RAW / 4;
 
 /// sin(x) для сырых Q48.16. Порядок операций зафиксирован — не «оптимизировать»
 /// перестановкой, это меняет битовый результат (guard: golden-хеш в тестах).
-pub(crate) fn sin_raw(x: i64) -> i64 {
+pub fn sin_raw(x: i64) -> i64 {
     let w = x.rem_euclid(TWO_PI_RAW); // [0, 2π)
     let num = w as i128 * (STEPS as i128 * 4);
     let k = (num / TWO_PI_RAW as i128) as i64; // узел таблицы, [0, 4095]
@@ -43,7 +43,7 @@ pub(crate) fn sin_raw(x: i64) -> i64 {
 }
 
 /// cos(x) = sin(x + π/2). Повторное сворачивание — внутри sin_raw.
-pub(crate) fn cos_raw(x: i64) -> i64 {
+pub fn cos_raw(x: i64) -> i64 {
     sin_raw(x + QUARTER_RAW)
 }
 

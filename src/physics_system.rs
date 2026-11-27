@@ -1,9 +1,10 @@
 //! PhysicsSystem — фасад шага симуляции (аналог JPH PhysicsSystem).
 //!
-//! Порядок стадий = job-граф Jolt (v0 исполняется последовательно,
-//! TODO(phase8): обёртка стадий в JobSystem с детерминированными батчами):
-//!   ApplyGravity -> SolveVelocityConstraints(нет контактов, Фаза 2)
-//!   -> IntegratePositions -> UpdateSleepState -> UpdateBroadPhase.
+//! Порядок стадий v0 (последовательно; TODO(phase8): JobSystem-батчи):
+//!   ApplyGravity -> SolveVelocityConstraints(пусто, Фаза 2)
+//!   -> IntegratePositions -> UpdateSleepState.
+//! Broad phase пока не хранит состояние: `collect_pairs()` считает пары по
+//! запросу. TODO(phase2): FindCollisions внутри step() + контактный солвер.
 //!
 //! Времени внутри движка нет: один тик = `FIXED_DT` из корня крейта.
 //! `step()` не принимает аргументов; `advance(elapsed)` вызывается один раз
