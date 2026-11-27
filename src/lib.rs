@@ -54,7 +54,10 @@ pub use quat::Quat;
 pub use mat44::Mat44;
 pub use aabox::AABox;
 pub use body::{Body, BodyCreationSettings, BodyId, MotionProperties, MotionType};
-pub use shapes::{BoxShape, PlaneShape, Shape, ShapeType, SphereShape};
+pub use shapes::{
+	AnyHitCollector, BoxShape, ClosestHitCollector, PlaneShape, Ray, RayCastCollector, RayCastHit,
+	Shape, ShapeType, SphereShape,
+};
 pub use narrowphase::{
 	box_box_manifold, box_plane_manifold, sphere_box_manifold, sphere_plane_manifold,
 	sphere_sphere_manifold, CollisionDispatch, CollideFn, ContactManifold, ContactPoint,

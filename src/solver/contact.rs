@@ -142,6 +142,9 @@ fn inertia_of(body: &Body) -> (Fixed, Vec3) {
 	}
 }
 
+/// Канал manifold → constraint: вход — `ContactManifold` любой формы (box,
+/// sphere, plane); солвер не знает о типе формы и работает только с точками,
+/// нормалью и массами. TODO(phase7): добавить общие joint-ограничения.
 fn build(
 	bodies: &BodyManager,
 	manifolds: &[ContactManifold],

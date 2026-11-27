@@ -26,6 +26,7 @@
 - docs: закрыта Фаза 2, следующий вход — Фаза 3 (Sphere/Plane и диспетчер).
 - Фаза 3: добавлены `SphereShape` и `PlaneShape` (полупространство с отрицательной сплошной стороной и ограниченным AABB), общий `Shape` вместо `Option<BoxShape>` у тела; golden-хеши Фазы 2 не сдвинулись.
 - Фаза 3: `CollisionDispatch` на 3×3 пар (sphere-sphere, sphere-box, sphere-plane, box-plane + swap-обёртки) подключён к `PhysicsSystem`; солвер работает с многообразием любой формы; «дождь» 500 тел на плоскости устойчив и битово детерминирован.
+- Фаза 3: аналитический `RayCast` для box/sphere/plane с `RayCastCollector` (Any/Closest, early-out) и обходом тела через `PhysicsSystem`; канал manifold → constraint явно документирован как формо-независимый.
 
 ---
 
