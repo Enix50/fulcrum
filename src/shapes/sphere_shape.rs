@@ -7,6 +7,8 @@ use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::vec3::Vec3;
 
+use super::convex_shape::{radial_support, ConvexShape};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SphereShape {
     pub radius: Fixed,
@@ -29,12 +31,23 @@ impl SphereShape {
         AABox::from_center_half_extent(position, Vec3::splat(self.radius))
     }
 
+    /// Jolt `SphereWithConvex::GetSupport`: нулевое направление даёт ноль.
+    #[inline]
+    pub fn get_support(&self, dir: Vec3) -> Vec3 {
+        radial_support(dir, self.radius)
+    }
+
     /// Однородный шар: I = 2/5·m·r², значит I⁻¹ = 5/(2·m·r²).
     pub fn inverse_inertia(&self, mass: Fixed) -> Vec3 {
         debug_assert!(mass > Fixed::ZERO, "SphereShape: масса должна быть положительной");
         let r2 = (self.radius * self.radius).max(Fixed::EPSILON);
         Vec3::splat(Fixed::from_int(5) / (Fixed::from_int(2) * mass * r2))
     }
+}
+
+impl ConvexShape for SphereShape {
+    #[inline]
+    fn support(&self, dir: Vec3) -> Vec3 { self.get_support(dir) }
 }
 
 impl StableHash for SphereShape {

@@ -1,14 +1,18 @@
-//! Формы коллизий (аналог JPH Collision/Shape): box, sphere, plane.
-//! Общий `Shape` — перечисление трёх частных случаев; диспетчер par kinds живёт
-//! в narrowphase. TODO(phase4): заменить перечисление на общий ConvexObject.
+//! Формы коллизий (аналог JPH Collision/Shape): box, sphere, plane, capsule.
+//! `ConvexShape` даёт общий support-канал для GJK/EPA; дискретные пары
+//! остаются fast-path в narrowphase.
 
 pub mod box_shape;
+pub mod capsule_shape;
+pub mod convex_shape;
 pub mod plane_shape;
 pub mod ray_cast;
 pub mod shape;
 pub mod sphere_shape;
 
 pub use box_shape::BoxShape;
+pub use capsule_shape::CapsuleShape;
+pub use convex_shape::ConvexShape;
 pub use plane_shape::PlaneShape;
 pub use ray_cast::{AnyHitCollector, ClosestHitCollector, Ray, RayCastCollector, RayCastHit};
 pub use shape::{Shape, ShapeType};

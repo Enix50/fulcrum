@@ -1,4 +1,4 @@
-//! RayCast v1: аналитические cast для box/sphere/plane и Jolt-паттерн Collector.
+//! RayCast v1: аналитические cast для box/sphere/plane/capsule и Jolt-паттерн Collector.
 //! Направление луча должно быть единичным (проверяется в debug); `distance`
 //! измеряется в метрах, а не в доле вектора направления, как в Jolt f32 API.
 
@@ -7,7 +7,7 @@ use crate::hash::StableHash;
 use crate::physics_system::PhysicsSystem;
 use crate::prim::Fixed;
 use crate::quat::Quat;
-use crate::shapes::Shape;
+use crate::shapes::{CapsuleShape, Shape};
 use crate::vec3::Vec3;
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -105,6 +105,7 @@ impl Shape {
             Shape::Box(s) => cast_box(s.half_extents, body, position, rotation, ray, collector),
             Shape::Sphere(s) => cast_sphere(s.radius, body, position, ray, collector),
             Shape::Plane(s) => cast_plane(*s, body, position, rotation, ray, collector),
+            Shape::Capsule(s) => cast_capsule(*s, body, position, rotation, ray, collector),
         }
     }
 }
@@ -213,6 +214,75 @@ fn cast_plane(
         distance: t,
         point: ray.origin + ray.direction * t,
         normal,
+    })
+}
+
+/// Капсула = цилиндр вдоль локальной Y + две полусферы. Берём ближайший
+/// корректный hit: цилиндр ограничен отрезком, шапки — своими полусферами.
+fn cast_capsule(
+    capsule: CapsuleShape,
+    body: BodyId,
+    position: Vec3,
+    rotation: Quat,
+    ray: Ray,
+    collector: &mut impl RayCastCollector,
+) -> bool {
+    let r = capsule.radius;
+    if r <= Fixed::ZERO {
+        return true; // вырожденный отрезок: площадь сечения нулевая
+    }
+    let inv = rotation.conjugate();
+    let o = inv.rotate_vec3(ray.origin - position);
+    let d = inv.rotate_vec3(ray.direction);
+    let h = capsule.half_height;
+    let mut best_t: Option<Fixed> = None;
+    let mut best_normal = Vec3::zero();
+
+    let a = d.x * d.x + d.z * d.z;
+    if a > Fixed::EPSILON {
+        let b = o.x * d.x + o.z * d.z;
+        let c = o.x * o.x + o.z * o.z - r * r;
+        let disc = b * b - a * c;
+        if disc >= Fixed::ZERO {
+            let t = (-b - disc.sqrt()) / a;
+            let p = o + d * t;
+            if t >= Fixed::ZERO && t <= ray.max_distance && p.y >= -h && p.y <= h {
+                best_t = Some(t);
+                best_normal = Vec3::new(p.x / r, Fixed::ZERO, p.z / r);
+            }
+        }
+    }
+    for sign in [Fixed::ONE, -Fixed::ONE] {
+        let center = Vec3::new(Fixed::ZERO, h * sign, Fixed::ZERO);
+        let oc = o - center;
+        let b = oc.dot(d);
+        let disc = b * b - (oc.length_squared() - r * r);
+        if disc < Fixed::ZERO {
+            continue;
+        }
+        let root = disc.sqrt();
+        let mut t = -b - root;
+        if t < Fixed::ZERO {
+            t = -b + root;
+        }
+        if t < Fixed::ZERO || t > ray.max_distance {
+            continue;
+        }
+        let p = o + d * t;
+        if (sign > Fixed::ZERO && p.y < h) || (sign < Fixed::ZERO && p.y > -h) {
+            continue;
+        }
+        if best_t.map_or(true, |bt| t < bt) {
+            best_t = Some(t);
+            best_normal = (p - center) / r;
+        }
+    }
+    let Some(t) = best_t else { return true };
+    collector.add_hit(RayCastHit {
+        body,
+        distance: t,
+        point: ray.origin + ray.direction * t,
+        normal: rotation.rotate_vec3(best_normal),
     })
 }
 

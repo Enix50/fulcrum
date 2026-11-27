@@ -7,6 +7,8 @@ use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::vec3::Vec3;
 
+use super::ConvexShape;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxShape {
     pub half_extents: Vec3,
@@ -80,6 +82,11 @@ impl BoxShape {
             three / (mass * sum(h.x, h.y)),
         )
     }
+}
+
+impl ConvexShape for BoxShape {
+    #[inline]
+    fn support(&self, dir: Vec3) -> Vec3 { self.get_support(dir) }
 }
 
 impl StableHash for BoxShape {
