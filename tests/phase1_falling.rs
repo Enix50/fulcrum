@@ -41,9 +41,10 @@ fn make_world(seed: u64, gravity: bool) -> (PhysicsSystem, Vec<BodyId>) {
 }
 
 const STEPS: usize = 600;
-/// Перепечён после исправления NGS и возврата к 8 velocity-итерациям.
+/// Перепечён после перехода к sphere-tracking сна Jolt (состояние включает
+/// три сферы покоя) и пробуждения с speculative-зазором.
 /// Пересчитывать можно только при осознанном изменении формата/физики.
-const FALLING_GOLDEN: u64 = 7506909576894743348;
+const FALLING_GOLDEN: u64 = 600010209793604135;
 
 fn run_chain(gravity: bool) -> Vec<u64> {
 	let (mut world, _) = make_world(0xC0FFEE, gravity);

@@ -29,10 +29,11 @@ use crate::{FIXED_DT, FIXED_DT_RAW, MAX_CATCHUP_TICKS};
 #[derive(Clone, Debug)]
 pub struct PhysicsSettings {
 	pub gravity: Vec3,
-	/// Пороги сна: скорости НИЖЕ этих значений накапливают таймер.
-	pub sleep_linear_velocity: Fixed,
-	pub sleep_angular_velocity: Fixed,
-	/// Сколько секунд ниже порога — до засыпания.
+	/// Зазор broad-phase для пробуждения (JPH mSpeculativeContactDistance).
+	pub speculative_contact_distance: Fixed,
+	/// Порог движения контрольных точек сна (JPH mPointVelocitySleepThreshold).
+	pub sleep_point_velocity: Fixed,
+	/// Сколько секунд сферы остаются в пороге — до засыпания.
 	pub sleep_time: Fixed,
 	/// Параметры контактного солвера (трение, slop, итерации).
 	pub contact: ContactSettings,
@@ -42,8 +43,8 @@ impl Default for PhysicsSettings {
 	fn default() -> Self {
 		Self {
 			gravity: Vec3::new(Fixed::ZERO, -Fixed::from_f64(9.81), Fixed::ZERO),
-			sleep_linear_velocity: Fixed::from_f64(0.05),
-			sleep_angular_velocity: Fixed::from_f64(0.1),
+			speculative_contact_distance: Fixed::from_f64(0.02),
+			sleep_point_velocity: Fixed::from_f64(0.03),
 			sleep_time: Fixed::from_f64(0.5),
 			contact: ContactSettings::default(),
 		}
@@ -179,8 +180,13 @@ impl PhysicsSystem {
 	/// Пробуждение по бродфазе: спящее динамическое тело, пересекающее активное,
 	/// просыпается до узкой фазы. Порядок пар детерминирован.
 	fn wake_from_broadphase(&mut self) {
+		let refs: Vec<_> = self.bodies.iter().collect();
 		let mut pairs = Vec::new();
-		self.collect_pairs(&mut pairs);
+		self.broad_phase.find_pairs_with_margin(
+			&refs,
+			self.settings.speculative_contact_distance,
+			&mut pairs,
+		);
 		for pair in pairs {
 			let a_active = self.bodies.get(pair.a).is_active;
 			let b_active = self.bodies.get(pair.b).is_active;
@@ -189,11 +195,11 @@ impl PhysicsSystem {
 			if a_active && !b_active && b_dyn {
 				let b = self.bodies.get_mut(pair.b);
 				b.is_active = true;
-				b.motion.as_mut().expect("динамическое тело без motion").sleep_timer = Fixed::ZERO;
+				b.reset_sleep_tracking();
 			} else if b_active && !a_active && a_dyn {
 				let a = self.bodies.get_mut(pair.a);
 				a.is_active = true;
-				a.motion.as_mut().expect("динамическое тело без motion").sleep_timer = Fixed::ZERO;
+				a.reset_sleep_tracking();
 			}
 		}
 	}
@@ -206,7 +212,9 @@ impl PhysicsSystem {
 		for pair in pairs {
 			let a = self.bodies.get(pair.a);
 			let b = self.bodies.get(pair.b);
-			if !a.is_active && !b.is_active {
+			// Спящие динамические тела не участвуют в солвере: их будит
+			// бродфаза до узкой фазы. Static/kinematic не спят по is_active.
+			if (a.is_dynamic() && !a.is_active) || (b.is_dynamic() && !b.is_active) {
 				continue;
 			}
 			if !a.is_dynamic() && !b.is_dynamic() {
@@ -231,24 +239,17 @@ impl PhysicsSystem {
 			}
 		}
 
-		let lv2 = self.settings.sleep_linear_velocity * self.settings.sleep_linear_velocity;
-		let av2 = self.settings.sleep_angular_velocity * self.settings.sleep_angular_velocity;
+		let max_movement = self.settings.sleep_point_velocity * self.settings.sleep_time;
 		let slots = self.bodies.slot_len();
 		let mut ready = vec![true; slots];
 		for body in self.bodies.iter_mut() {
-			if !body.is_active {
+			if !body.is_active || !body.is_dynamic() {
 				continue;
 			}
-			let motion = match &mut body.motion {
-				Some(m) => m,
-				None => continue,
-			};
-			let quiet = motion.linear_velocity.length_squared() < lv2
-				&& motion.angular_velocity.length_squared() < av2;
+			let quiet = body.update_sleep_tracking(max_movement);
+			let motion = body.motion.as_mut().expect("динамическое тело без motion");
 			if quiet {
 				motion.sleep_timer = motion.sleep_timer + FIXED_DT;
-			} else {
-				motion.sleep_timer = Fixed::ZERO;
 			}
 			ready[body.id.index() as usize] =
 				quiet && motion.sleep_timer >= self.settings.sleep_time;

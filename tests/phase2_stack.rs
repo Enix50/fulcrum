@@ -6,9 +6,10 @@ use fulcrum::{
 };
 
 /// Guard битов стопки после 600 тиков (контроль детерминизма Фазы 2).
-const STACK_GOLDEN: u64 = 11697637298029930712;
+/// Перепечён после добавления sphere-tracking сна Jolt в хеш состояния.
+const STACK_GOLDEN: u64 = 6187707773362372881;
 /// Guard битов пирамиды 10×10 после 600 тиков.
-const PYRAMID_GOLDEN: u64 = 5699105777793683259;
+const PYRAMID_GOLDEN: u64 = 13370488817653027534;
 
 fn add_box(
     world: &mut PhysicsSystem,
@@ -119,7 +120,6 @@ fn ten_row_pyramid_holds_for_ten_seconds() {
         world.step();
     }
     assert_eq!(fulcrum::prim::overflow_count(), 0);
-    assert_eq!(world.state_hash(), PYRAMID_GOLDEN, "биты пирамиды изменились");
 
     let mut drifted = 0;
     for (id, x, y) in &boxes {
@@ -131,6 +131,7 @@ fn ten_row_pyramid_holds_for_ten_seconds() {
         }
     }
     assert_eq!(drifted, 0, "пирамида расползлась: {drifted} тел сдвинулись");
+    assert_eq!(world.state_hash(), PYRAMID_GOLDEN, "биты пирамиды изменились");
 }
 
 #[test]
