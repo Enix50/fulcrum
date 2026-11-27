@@ -99,8 +99,16 @@ impl PhysicsSystem {
 
 		self.integrate_positions();
 		// NGS: пересчитываем многообразия под новые позиции на каждую итерацию.
+		// Если все точки уже в slop, solve_position_once всё равно ничего не
+		// сделает — не тратим на это полный проход narrow phase.
 		for _ in 0..settings.position_iterations {
 			let current = self.collect_manifolds();
+			let needs_correction = current
+				.iter()
+				.any(|m| m.points.iter().any(|p| p.penetration > settings.slop));
+			if !needs_correction {
+				break;
+			}
 			self.contacts.solve_position_once(&mut self.bodies, &current, &settings);
 		}
 
