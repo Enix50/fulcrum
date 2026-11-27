@@ -6,7 +6,6 @@ use crate::narrowphase::capsule_capsule::{capsule_segment, degenerate_normal};
 use crate::narrowphase::manifold::{ContactManifold, ContactPoint};
 use crate::narrowphase::util::sphere_radius;
 use crate::prim::Fixed;
-use crate::vec3::Vec3;
 
 pub fn capsule_sphere_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     let (p, q, r) = capsule_segment(a)?;
@@ -46,6 +45,7 @@ mod tests {
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::{CapsuleShape, SphereShape};
+    use crate::vec3::Vec3;
 
     fn capsule(id: u32, x: i64, h: i64, r: i64) -> Body {
         Body::new(

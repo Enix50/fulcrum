@@ -3,6 +3,7 @@
 
 pub mod box_box;
 pub mod box_plane;
+pub mod capsule_box;
 pub mod capsule_capsule;
 pub mod capsule_plane;
 pub mod capsule_sphere;
@@ -16,6 +17,7 @@ pub mod util;
 
 pub use box_box::box_box_manifold;
 pub use box_plane::box_plane_manifold;
+pub use capsule_box::capsule_box_manifold;
 pub use capsule_capsule::capsule_capsule_manifold;
 pub use capsule_plane::capsule_plane_manifold;
 pub use capsule_sphere::capsule_sphere_manifold;
