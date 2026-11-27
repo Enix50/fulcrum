@@ -41,6 +41,31 @@ impl Default for ContactCache {
 	}
 }
 
+/// Идентичность точки для общих пар — локальные координаты на обеих телах.
+/// Jolt переносит накопленный импульс, только если обе координаты совпадают
+/// с прошлым шагом в пределах 1 см (`mContactPointPreserveLambdaMaxDistSq`).
+/// Локальные координаты едут вместе с телом, поэтому swap manifold не ломает
+/// сопоставление (в отличие от индекса в массиве точек).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ContactIdentity {
+	pub local_a: Vec3,
+	pub local_b: Vec3,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct GeneralCachedPoint {
+	identity: ContactIdentity,
+	cache: ContactCache,
+}
+
+/// Общий кэш для пар с ConvexHull/Capsule: `(raw a, raw b)` → точки.
+type GeneralCache = BTreeMap<(u32, u32), Vec<GeneralCachedPoint>>;
+
+const PRESERVE_DIST_SQ: Fixed = Fixed::from_f64(0.0001); // (1 см)²
+/// Маркер дополнительной секции в `StateRecorder`: старые снимки его не имеют
+/// (там сразу идёт накопитель времени), поэтому секция читается по peek.
+const GENERAL_CACHE_MAGIC: u32 = 0x4643_4C31; // "FCL1"
+
 /// Глубокое перекрытие (спавн тел в одной точке) не должно уходить в скорость:
 /// баумгарт давал до 4 м/с и «выстреливал» тела, добавляя ~4 Дж кинетики.
 /// Политика включается только для общих форм (hull/capsule), чтобы не сдвинуть
@@ -109,6 +134,9 @@ struct Constraint {
 	/// Пара с общей формой: для неё глубокое перекрытие разбирается позиционно.
 	/// Для box/sphere/plane политика прежняя (сохранение golden-хешей).
 	deep_policy: bool,
+	/// Для общих пар импульс ищется по локальным точкам, а не по индексу.
+	/// Для остальных пар поле не используется.
+	identity: Option<ContactIdentity>,
 }
 
 /// I⁻¹ в мире: поворот в локальную систему, диагональное масштабирование,
@@ -154,6 +182,38 @@ fn inertia_of(body: &Body) -> (Fixed, Vec3) {
 	}
 }
 
+#[inline]
+fn local_point(body: &Body, world: Vec3) -> Vec3 {
+	body.rotation.conjugate().rotate_vec3(world - body.position)
+}
+
+/// По Jolt ищем старую точку по обеим локальным координатам. Ближайшая
+/// в пределах 1 см по каждой из них забирает накопленный импульс; при равенстве
+/// расстояний побеждает первая в детерминированном порядке обхода.
+fn general_cached(
+	cache: &GeneralCache,
+	pair: (u32, u32),
+	identity: ContactIdentity,
+) -> Option<ContactCache> {
+	let entries = cache.get(&pair)?;
+	let mut best: Option<(Fixed, ContactCache)> = None;
+	for entry in entries {
+		let da = (identity.local_a - entry.identity.local_a).length_squared();
+		if da > PRESERVE_DIST_SQ {
+			continue;
+		}
+		let db = (identity.local_b - entry.identity.local_b).length_squared();
+		if db > PRESERVE_DIST_SQ {
+			continue;
+		}
+		let d2 = da + db;
+		if best.map_or(true, |(bd, _)| d2 < bd) {
+			best = Some((d2, entry.cache));
+		}
+	}
+	best.map(|(_, c)| c)
+}
+
 /// Канал manifold → constraint: вход — `ContactManifold` любой формы (box,
 /// sphere, plane); солвер не знает о типе формы и работает только с точками,
 /// нормалью и массами. TODO(phase7): добавить общие joint-ограничения.
@@ -161,6 +221,7 @@ fn build(
 	bodies: &BodyManager,
 	manifolds: &[ContactManifold],
 	cache: &BTreeMap<ContactKey, ContactCache>,
+	general_cache: &GeneralCache,
 ) -> Vec<Constraint> {
 	let mut out = Vec::new();
 	for m in manifolds {
@@ -169,13 +230,25 @@ fn build(
 			body.shape.map(|s| s.shape_type()),
 			Some(ShapeType::ConvexHull | ShapeType::Capsule));
 		let deep_policy = general(ba) || general(bb);
+		let pair = (m.a.raw(), m.b.raw());
 		let n = m.normal.normalized();
 		let tangents = tangent_basis(n);
 		let (ima, iia) = inertia_of(ba);
 		let (imb, iib) = inertia_of(bb);
 		for (index, p) in m.points.iter().enumerate() {
-			let key = ContactKey { a: m.a.raw(), b: m.b.raw(), index: index as u16 };
-			let cached = cache.get(&key).copied().unwrap_or_default();
+			let key = ContactKey { a: pair.0, b: pair.1, index: index as u16 };
+			let identity = if deep_policy {
+				Some(ContactIdentity {
+					local_a: local_point(ba, p.position),
+					local_b: local_point(bb, p.position),
+				})
+			} else {
+				None
+			};
+			let cached = identity
+				.and_then(|id| general_cached(general_cache, pair, id))
+				.or_else(|| cache.get(&key).copied())
+				.unwrap_or_default();
 			let r_a = p.position - ba.position;
 			let r_b = p.position - bb.position;
 			let initial_vn = (point_velocity(bb, r_b) - point_velocity(ba, r_a)).dot(n);
@@ -205,6 +278,7 @@ fn build(
 				tangent_impulse: cached.tangent_impulse,
 				n_points: m.points.len(),
 				deep_policy,
+				identity,
 			});
 		}
 	}
@@ -255,6 +329,9 @@ fn apply_position_correction(bodies: &mut BodyManager, c: &Constraint, impulse: 
 pub struct ContactConstraintManager {
 	read: BTreeMap<ContactKey, ContactCache>,
 	write: BTreeMap<ContactKey, ContactCache>,
+	/// Общие формы: импульс привязан к локальным точкам, а не к индексу.
+	general_read: GeneralCache,
+	general_write: GeneralCache,
 }
 
 impl Default for ContactConstraintManager {
@@ -265,7 +342,12 @@ impl Default for ContactConstraintManager {
 
 impl ContactConstraintManager {
 	pub fn new() -> Self {
-		Self { read: BTreeMap::new(), write: BTreeMap::new() }
+		Self {
+			read: BTreeMap::new(),
+			write: BTreeMap::new(),
+			general_read: BTreeMap::new(),
+			general_write: BTreeMap::new(),
+		}
 	}
 
 	#[inline]
@@ -283,6 +365,8 @@ impl ContactConstraintManager {
 		let raw = id.raw();
 		self.read.retain(|k, _| k.a != raw && k.b != raw);
 		self.write.retain(|k, _| k.a != raw && k.b != raw);
+		self.general_read.retain(|p, _| p.0 != raw && p.1 != raw);
+		self.general_write.retain(|p, _| p.0 != raw && p.1 != raw);
 	}
 
 	/// Один полный velocity pass: warm start → итерации → подготовка write-кэша.
@@ -292,7 +376,7 @@ impl ContactConstraintManager {
 		manifolds: &[ContactManifold],
 		settings: &ContactSettings,
 	) {
-		let mut cs = build(bodies, manifolds, &self.read);
+		let mut cs = build(bodies, manifolds, &self.read, &self.general_read);
 		for c in &cs {
 			let warm = c.normal * c.normal_impulse
 				+ c.tangents[0] * c.tangent_impulse[0]
@@ -344,14 +428,21 @@ impl ContactConstraintManager {
 		}
 
 		self.write.clear();
+		self.general_write.clear();
 		for c in cs {
-			self.write.insert(
-				c.key,
-				ContactCache {
-					normal_impulse: c.normal_impulse,
-					tangent_impulse: c.tangent_impulse,
-				},
-			);
+			let cache = ContactCache {
+				normal_impulse: c.normal_impulse,
+				tangent_impulse: c.tangent_impulse,
+			};
+			self.write.insert(c.key, cache);
+			// Индексная запись остаётся для совместимости формата и диагностики;
+			// общие пары дополнительно привязываются к локальным точкам.
+			if let Some(identity) = c.identity {
+				self.general_write
+					.entry((c.a.raw(), c.b.raw()))
+					.or_default()
+					.push(GeneralCachedPoint { identity, cache });
+			}
 		}
 	}
 
@@ -365,7 +456,8 @@ impl ContactConstraintManager {
 	) {
 		// Пустой кэш: псевдо-импульсы не связаны с warm starting и не пишутся в кэш.
 		let empty = BTreeMap::new();
-		for c in build(bodies, manifolds, &empty) {
+		let empty_general = BTreeMap::new();
+		for c in build(bodies, manifolds, &empty, &empty_general) {
 			let depth = c.penetration - settings.slop;
 			if depth <= Fixed::ZERO || c.k_n <= Fixed::ZERO {
 				continue;
@@ -384,13 +476,16 @@ impl ContactConstraintManager {
 	/// Jolt: поменять кэши местами в конце шага.
 	pub fn finish(&mut self) {
 		std::mem::swap(&mut self.read, &mut self.write);
+		std::mem::swap(&mut self.general_read, &mut self.general_write);
 		self.write.clear();
+		self.general_write.clear();
 	}
 }
 
 impl SaveState for ContactConstraintManager {
 	/// Кэш — часть детерминированного состояния: без него реплей с середины
 	/// шага разойдётся по битам. Порядок — sorted BTreeMap по ключу.
+	/// Секция общих пар добавлена с маркером: старые снимки читаются как есть.
 	fn save_state(&self, recorder: &mut StateRecorder) {
 		recorder.write_u32(self.read.len() as u32);
 		for (key, cache) in &self.read {
@@ -401,12 +496,35 @@ impl SaveState for ContactConstraintManager {
 			recorder.write_i64(cache.tangent_impulse[0].raw());
 			recorder.write_i64(cache.tangent_impulse[1].raw());
 		}
+
+		recorder.write_u32(GENERAL_CACHE_MAGIC);
+		let count = self.general_read.values().map(Vec::len).sum::<usize>();
+		recorder.write_u32(count as u32);
+		let write_vec = |r: &mut StateRecorder, v: Vec3| {
+			r.write_i64(v.x.raw());
+			r.write_i64(v.y.raw());
+			r.write_i64(v.z.raw());
+		};
+		for (&pair, entries) in &self.general_read {
+			for (index, entry) in entries.iter().enumerate() {
+				recorder.write_u32(pair.0);
+				recorder.write_u32(pair.1);
+				recorder.write_u32(index as u32);
+				write_vec(recorder, entry.identity.local_a);
+				write_vec(recorder, entry.identity.local_b);
+				recorder.write_i64(entry.cache.normal_impulse.raw());
+				recorder.write_i64(entry.cache.tangent_impulse[0].raw());
+				recorder.write_i64(entry.cache.tangent_impulse[1].raw());
+			}
+		}
 	}
 
 	fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
 		let len = recorder.read_u32()? as usize;
 		self.read.clear();
 		self.write.clear();
+		self.general_read.clear();
+		self.general_write.clear();
 		for _ in 0..len {
 			let key = ContactKey {
 				a: recorder.read_u32()?,
@@ -421,6 +539,37 @@ impl SaveState for ContactConstraintManager {
 				],
 			};
 			self.read.insert(key, cache);
+		}
+
+		// Старый снимок продолжается накопителем времени: его первое u32 не
+		// равен маркеру, поэтому секцию не трогаем и оставляем general-кэш пустым.
+		if recorder.peek_u32() == Ok(GENERAL_CACHE_MAGIC) {
+			recorder.read_u32()?;
+			let count = recorder.read_u32()? as usize;
+			let read_vec = |r: &mut StateRecorder| -> Result<Vec3, StateError> {
+				Ok(Vec3::new(
+					Fixed::from_raw(r.read_i64()?),
+					Fixed::from_raw(r.read_i64()?),
+					Fixed::from_raw(r.read_i64()?),
+				))
+			};
+			for _ in 0..count {
+				let pair = (recorder.read_u32()?, recorder.read_u32()?);
+				recorder.read_u32()?; // индекс в manifolds — только для отладки
+				let identity = ContactIdentity {
+					local_a: read_vec(recorder)?,
+					local_b: read_vec(recorder)?,
+				};
+				let cache = ContactCache {
+					normal_impulse: Fixed::from_raw(recorder.read_i64()?),
+					tangent_impulse: [
+						Fixed::from_raw(recorder.read_i64()?),
+						Fixed::from_raw(recorder.read_i64()?),
+					],
+				};
+				self.general_read.entry(pair).or_default()
+					.push(GeneralCachedPoint { identity, cache });
+			}
 		}
 		Ok(())
 	}
@@ -448,5 +597,136 @@ mod tests {
 		restored.restore_state(&mut rec2).unwrap();
 		assert_eq!(restored.cached(key), m.cached(key));
 		assert!(rec2.is_eof());
+	}
+
+	#[test]
+	fn general_cache_matches_by_local_position_not_by_index() {
+		let id = ContactIdentity {
+			local_a: Vec3::new(Fixed::from_f64(0.5), Fixed::ZERO, Fixed::from_f64(-1.0)),
+			local_b: Vec3::new(Fixed::from_f64(0.25), Fixed::ZERO, Fixed::ZERO),
+		};
+		let near = ContactIdentity {
+			local_a: Vec3::new(Fixed::from_f64(0.505), Fixed::ZERO, Fixed::from_f64(-1.0)),
+			local_b: Vec3::new(Fixed::from_f64(0.25), Fixed::ZERO, Fixed::from_f64(0.001)),
+		};
+		let far = ContactIdentity {
+			local_a: id.local_a + Vec3::new(Fixed::ONE, Fixed::ZERO, Fixed::ZERO),
+			local_b: id.local_b,
+		};
+		let cache = ContactCache {
+			normal_impulse: Fixed::from_int(2),
+			tangent_impulse: [Fixed::ZERO; 2],
+		};
+		let far_cache = ContactCache {
+			normal_impulse: Fixed::from_int(9),
+			tangent_impulse: [Fixed::ZERO; 2],
+		};
+		let mut general = GeneralCache::new();
+		general.insert((3, 7), vec![
+			GeneralCachedPoint { identity: far, cache: far_cache },
+			GeneralCachedPoint { identity: near, cache },
+		]);
+		assert_eq!(general_cached(&general, (3, 7), id), Some(cache));
+
+		let moved = ContactIdentity {
+			local_a: id.local_a + Vec3::new(Fixed::ONE, Fixed::ZERO, Fixed::ZERO),
+			local_b: id.local_b,
+		};
+		assert_eq!(general_cached(&general, (3, 7), moved), Some(far_cache));
+		let lost = ContactIdentity {
+			local_a: id.local_a + Vec3::new(Fixed::from_int(2), Fixed::ZERO, Fixed::ZERO),
+			local_b: id.local_b,
+		};
+		assert_eq!(general_cached(&general, (3, 7), lost), None);
+	}
+
+	#[test]
+	fn general_cache_roundtrip() {
+		let mut manager = ContactConstraintManager::new();
+		let identity = ContactIdentity {
+			local_a: Vec3::new(Fixed::from_f64(0.25), Fixed::ZERO, Fixed::from_f64(-0.5)),
+			local_b: Vec3::new(Fixed::ZERO, Fixed::from_f64(0.75), Fixed::ZERO),
+		};
+		let cache = ContactCache {
+			normal_impulse: Fixed::from_f64(1.25),
+			tangent_impulse: [Fixed::from_f64(-0.5), Fixed::from_f64(0.125)],
+		};
+		manager.general_write.entry((3, 7)).or_default()
+			.push(GeneralCachedPoint { identity, cache });
+		manager.finish();
+
+		let mut rec = StateRecorder::new();
+		manager.save_state(&mut rec);
+		let mut rec2 = StateRecorder::with_capacity(rec.bytes().len());
+		rec2.write_bytes(rec.bytes());
+		let mut restored = ContactConstraintManager::new();
+		restored.restore_state(&mut rec2).unwrap();
+		assert_eq!(general_cached(&restored.general_read, (3, 7), identity), Some(cache));
+		assert!(rec2.is_eof());
+	}
+
+	#[test]
+	fn build_matches_impulse_by_local_point_when_order_swaps() {
+		use crate::{BodyCreationSettings, BoxShape, ConvexHullShape, MotionType};
+		use crate::narrowphase::manifold::ContactPoint;
+
+		let mut bodies = BodyManager::new();
+		let hull = ConvexHullShape::new(&[
+			Vec3::new(-Fixed::ONE, -Fixed::ONE, Fixed::ZERO),
+			Vec3::new(Fixed::ONE, -Fixed::ONE, Fixed::ZERO),
+			Vec3::new(Fixed::ZERO, Fixed::ONE, -Fixed::ONE),
+			Vec3::new(Fixed::ZERO, Fixed::ONE, Fixed::ONE),
+		]);
+		let a = bodies.create_body(&BodyCreationSettings {
+			motion_type: MotionType::Static,
+			shape: Some(hull.into()),
+			..Default::default()
+		});
+		let b = bodies.create_body(&BodyCreationSettings {
+			motion_type: MotionType::Dynamic,
+			mass: Fixed::ONE,
+			shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
+			..Default::default()
+		});
+
+		// Две точки с разными рычагами: в следующем тике порядок в manifolds
+		// поменялся. Индексный кэш перепутал бы импульсы, позиционный — нет.
+		let far = Vec3::new(Fixed::from_f64(-0.8), Fixed::ZERO, Fixed::ZERO);
+		let near = Vec3::new(Fixed::from_f64(0.2), Fixed::ZERO, Fixed::ZERO);
+		let identity = |p: Vec3| ContactIdentity {
+			local_a: local_point(bodies.get(a), p),
+			local_b: local_point(bodies.get(b), p),
+		};
+		let impulse = |v: Fixed| ContactCache { normal_impulse: v, tangent_impulse: [Fixed::ZERO; 2] };
+		let mut general = GeneralCache::new();
+		general.insert((a.raw(), b.raw()), vec![
+			GeneralCachedPoint { identity: identity(far), cache: impulse(Fixed::ONE) },
+			GeneralCachedPoint { identity: identity(near), cache: impulse(Fixed::ZERO) },
+		]);
+		let manifold = ContactManifold {
+			a,
+			b,
+			normal: Vec3::axis_y(),
+			points: vec![
+				ContactPoint::new(near, Fixed::from_f64(0.01)),
+				ContactPoint::new(far, Fixed::from_f64(0.01)),
+			],
+		};
+		let cs = build(&bodies, &[manifold], &BTreeMap::new(), &general);
+		assert_eq!(cs.len(), 2);
+		assert_eq!(cs[0].normal_impulse, Fixed::ZERO, "ближняя точка получила чужой импульс");
+		assert_eq!(cs[1].normal_impulse, Fixed::ONE, "дальняя точка потеряла свой импульс");
+	}
+
+	#[test]
+	fn old_snapshot_without_general_section_leaves_cache_empty() {
+		let mut rec = StateRecorder::new();
+		rec.write_u32(0); // старая секция индексного кэша пуста
+		rec.write_i64(1234); // следующий байт — накопитель времени
+		let mut manager = ContactConstraintManager::new();
+		manager.restore_state(&mut rec).unwrap();
+		assert!(manager.general_read.is_empty());
+		assert_eq!(rec.read_i64().unwrap(), 1234);
+		assert!(rec.is_eof());
 	}
 }

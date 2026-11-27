@@ -97,6 +97,18 @@ impl StateRecorder {
         Ok(u32::from_le_bytes(b))
     }
 
+    /// Прочитать следующее u32, не сдвигая позицию чтения. Нужно для
+    /// обратно совместимых секций: старый снимок продолжается другим полем.
+    pub fn peek_u32(&self) -> Result<u32, StateError> {
+        let needed = 4;
+        if self.remaining() < needed {
+            return Err(StateError::OutOfData { needed, remaining: self.remaining() });
+        }
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&self.buffer[self.read_pos..self.read_pos + needed]);
+        Ok(u32::from_le_bytes(b))
+    }
+
     pub fn read_u8(&mut self) -> Result<u8, StateError> {
         let mut b = [0u8; 1];
         self.read_bytes_into(&mut b)?;
