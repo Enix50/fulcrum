@@ -333,7 +333,7 @@ pub fn convex_convex_swapped(a: &Body, b: &Body) -> Option<ContactManifold> {
 mod tests {
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
-    use crate::shapes::{CapsuleShape, SphereShape};
+    use crate::shapes::{CapsuleShape, ConvexHullShape, SphereShape};
 
     fn body(id: u32, shape: Shape, y: f64) -> Body {
         Body::new(
@@ -386,5 +386,22 @@ mod tests {
         assert!(m.points[0].penetration > Fixed::ZERO);
         // Нормаль от капсулы к кубу: куб ниже, значит −Y.
         assert_eq!(m.normal, -Vec3::axis_y());
+    }
+
+    #[test]
+    fn convex_hull_overlap_is_detected() {
+        // Куб-оболочка внизу, сфера сверху: нормаль от оболочки к сфере +Y.
+        let one = Fixed::ONE;
+        let hull = ConvexHullShape::new(&[
+            Vec3::new(-one, -one, -one), Vec3::new(one, -one, -one),
+            Vec3::new(one, one, -one), Vec3::new(-one, one, -one),
+            Vec3::new(-one, -one, one), Vec3::new(one, -one, one),
+            Vec3::new(one, one, one), Vec3::new(-one, one, one),
+        ]);
+        let a = body(0, hull.into(), 0.0);
+        let b = body(1, SphereShape::new(Fixed::ONE).into(), 1.5);
+        let m = convex_convex_manifold(&a, &b).expect("оболочка касается сферы");
+        assert!(m.points[0].penetration > Fixed::ZERO);
+        assert!((m.normal - Vec3::axis_y()).length_squared().to_f64() < 1e-3);
     }
 }

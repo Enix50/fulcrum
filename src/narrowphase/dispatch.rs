@@ -1,7 +1,7 @@
 //! CollisionDispatch v1 — таблица `collide_fn[ShapeTypeA][ShapeTypeB]`.
 //! Аналог Jolt `CollisionDispatch::sCollideShapeVsShape`: известные пары
 //! регистрируются явно, симметрию даёт swap-обёртка. Аналитические пары —
-//! fast-path; капсулы идут через общий GJK/EPA (Фаза 4).
+//! fast-path; ConvexHull и будущие выпуклые формы идут через GJK/EPA.
 
 use crate::body::Body;
 use crate::narrowphase::box_box::box_box_manifold;
@@ -10,6 +10,8 @@ use crate::narrowphase::capsule_box::capsule_box_manifold;
 use crate::narrowphase::capsule_capsule::capsule_capsule_manifold;
 use crate::narrowphase::capsule_plane::capsule_plane_manifold;
 use crate::narrowphase::capsule_sphere::capsule_sphere_manifold;
+use crate::narrowphase::convex_hull_plane::convex_hull_plane_manifold;
+use crate::narrowphase::gjk_epa::{convex_convex_manifold, convex_convex_swapped};
 use crate::narrowphase::manifold::ContactManifold;
 use crate::narrowphase::sphere_box::sphere_box_manifold;
 use crate::narrowphase::sphere_plane::sphere_plane_manifold;
@@ -26,6 +28,7 @@ fn idx(t: ShapeType) -> usize {
         ShapeType::Sphere => 1,
         ShapeType::Plane => 2,
         ShapeType::Capsule => 3,
+        ShapeType::ConvexHull => 4,
     }
 }
 
@@ -49,16 +52,19 @@ fn sphere_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
 fn box_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
     capsule_box_manifold(b, a).map(flip_manifold)
 }
+fn plane_convex_hull(a: &Body, b: &Body) -> Option<ContactManifold> {
+    convex_hull_plane_manifold(b, a).map(flip_manifold)
+}
 
 /// Таблица collide_fn[A][B]. `None` в ячейке означает «пара не зарегистрирована» —
 /// так обрабатывается только plane-plane (обе статичные формы).
 pub struct CollisionDispatch {
-    table: [[Option<CollideFn>; 4]; 4],
+    table: [[Option<CollideFn>; 5]; 5],
 }
 
 impl CollisionDispatch {
     pub fn new() -> Self {
-        let mut out = Self { table: [[None; 4]; 4] };
+        let mut out = Self { table: [[None; 5]; 5] };
         out.register(ShapeType::Box, ShapeType::Box, box_box_manifold);
         out.register(ShapeType::Sphere, ShapeType::Sphere, sphere_sphere_manifold);
         out.register(ShapeType::Plane, ShapeType::Plane, no_contact);
@@ -77,6 +83,17 @@ impl CollisionDispatch {
         out.register(ShapeType::Sphere, ShapeType::Capsule, sphere_capsule);
         out.register(ShapeType::Capsule, ShapeType::Plane, capsule_plane_manifold);
         out.register(ShapeType::Plane, ShapeType::Capsule, plane_capsule);
+        // ConvexHull — новая форма Фазы 5. Против выпуклых форм идёт через
+        // общий GJK/EPA, против плоскости — аналитический полупространственный путь.
+        out.register(ShapeType::ConvexHull, ShapeType::ConvexHull, convex_convex_manifold);
+        out.register(ShapeType::ConvexHull, ShapeType::Box, convex_convex_manifold);
+        out.register(ShapeType::Box, ShapeType::ConvexHull, convex_convex_swapped);
+        out.register(ShapeType::ConvexHull, ShapeType::Sphere, convex_convex_manifold);
+        out.register(ShapeType::Sphere, ShapeType::ConvexHull, convex_convex_swapped);
+        out.register(ShapeType::ConvexHull, ShapeType::Capsule, convex_convex_manifold);
+        out.register(ShapeType::Capsule, ShapeType::ConvexHull, convex_convex_swapped);
+        out.register(ShapeType::ConvexHull, ShapeType::Plane, convex_hull_plane_manifold);
+        out.register(ShapeType::Plane, ShapeType::ConvexHull, plane_convex_hull);
         out
     }
 
@@ -113,7 +130,10 @@ mod tests {
     #[test]
     fn table_covers_all_pair_cells() {
         let d = CollisionDispatch::new();
-        let types = [ShapeType::Box, ShapeType::Sphere, ShapeType::Plane, ShapeType::Capsule];
+        let types = [
+            ShapeType::Box, ShapeType::Sphere, ShapeType::Plane, ShapeType::Capsule,
+            ShapeType::ConvexHull,
+        ];
         for a in types {
             for b in types {
                 assert!(d.get(a, b).is_some(), "не зарегистрирована пара {a:?}/{b:?}");

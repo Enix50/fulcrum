@@ -7,7 +7,7 @@ use crate::hash::StableHash;
 use crate::physics_system::PhysicsSystem;
 use crate::prim::Fixed;
 use crate::quat::Quat;
-use crate::shapes::{CapsuleShape, Shape};
+use crate::shapes::{CapsuleShape, ConvexHullShape, Shape};
 use crate::vec3::Vec3;
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -106,6 +106,7 @@ impl Shape {
             Shape::Sphere(s) => cast_sphere(s.radius, body, position, ray, collector),
             Shape::Plane(s) => cast_plane(*s, body, position, rotation, ray, collector),
             Shape::Capsule(s) => cast_capsule(*s, body, position, rotation, ray, collector),
+            Shape::ConvexHull(s) => cast_convex_hull(*s, body, position, rotation, ray, collector),
         }
     }
 }
@@ -286,6 +287,65 @@ fn cast_capsule(
     })
 }
 
+/// Выпуклая оболочка: ray/triangle по граням, собранным в конструкторе.
+/// Ближайший корректный hit фиксируется по порядку граней, поэтому результат
+/// детерминирован даже при нескольких копланарных тройках.
+fn cast_convex_hull(
+    hull: ConvexHullShape,
+    body: BodyId,
+    position: Vec3,
+    rotation: Quat,
+    ray: Ray,
+    collector: &mut impl RayCastCollector,
+) -> bool {
+    const DET_EPS: Fixed = Fixed::from_raw(4);
+    let inv = rotation.conjugate();
+    let o = inv.rotate_vec3(ray.origin - position);
+    let d = inv.rotate_vec3(ray.direction);
+    let points = hull.points();
+    let mut best_t: Option<Fixed> = None;
+    let mut best_normal = Vec3::zero();
+
+    for face in hull.faces() {
+        let a = points[face.i as usize];
+        let b = points[face.j as usize];
+        let c = points[face.k as usize];
+        let e1 = b - a;
+        let e2 = c - a;
+        let p = d.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() <= DET_EPS {
+            continue;
+        }
+        let inv_det = Fixed::ONE / det;
+        let tv = o - a;
+        let u = tv.dot(p) * inv_det;
+        if u < Fixed::ZERO || u > Fixed::ONE {
+            continue;
+        }
+        let q = tv.cross(e1);
+        let v = d.dot(q) * inv_det;
+        if v < Fixed::ZERO || u + v > Fixed::ONE {
+            continue;
+        }
+        let t = e2.dot(q) * inv_det;
+        if t < Fixed::ZERO || t > ray.max_distance {
+            continue;
+        }
+        if best_t.map_or(true, |bt| t < bt) {
+            best_t = Some(t);
+            best_normal = face.normal;
+        }
+    }
+    let Some(t) = best_t else { return true };
+    collector.add_hit(RayCastHit {
+        body,
+        distance: t,
+        point: ray.origin + ray.direction * t,
+        normal: rotation.rotate_vec3(best_normal),
+    })
+}
+
 impl PhysicsSystem {
     /// Обход всех тел в детерминированном порядке слотов BodyManager.
     pub fn cast_ray(&self, ray: Ray, collector: &mut impl RayCastCollector) -> bool {
@@ -303,6 +363,16 @@ impl PhysicsSystem {
 mod tests {
     use super::*;
     use crate::shapes::{BoxShape, PlaneShape, ShapeType, SphereShape};
+
+    fn cube_hull() -> ConvexHullShape {
+        let one = Fixed::ONE;
+        ConvexHullShape::new(&[
+            Vec3::new(-one, -one, -one), Vec3::new(one, -one, -one),
+            Vec3::new(one, one, -one), Vec3::new(-one, one, -one),
+            Vec3::new(-one, -one, one), Vec3::new(one, -one, one),
+            Vec3::new(one, one, one), Vec3::new(-one, one, one),
+        ])
+    }
 
     #[test]
     fn box_front_face_is_hit() {
@@ -342,5 +412,25 @@ mod tests {
         let h = any.hit.unwrap();
         assert_eq!(h.distance, Fixed::from_int(3));
         assert_eq!(h.normal, Vec3::axis_y());
+    }
+
+    #[test]
+    fn convex_hull_front_face_is_hit() {
+        let mut c = ClosestHitCollector::default();
+        let r = Ray::new(
+            Vec3::new(Fixed::ZERO, Fixed::ZERO, Fixed::from_int(5)),
+            -Vec3::axis_z(),
+            Fixed::from_int(10),
+        );
+        Shape::ConvexHull(cube_hull()).cast_ray(
+            BodyId::INVALID,
+            Vec3::zero(),
+            Quat::identity(),
+            r,
+            &mut c,
+        );
+        let hit = c.hit.unwrap();
+        assert_eq!(hit.distance, Fixed::from_int(4));
+        assert_eq!(hit.normal, Vec3::axis_z());
     }
 }
