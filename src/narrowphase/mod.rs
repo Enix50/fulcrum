@@ -3,7 +3,9 @@
 
 pub mod box_box;
 pub mod box_plane;
+pub mod capsule_capsule;
 pub mod capsule_plane;
+pub mod capsule_sphere;
 pub mod dispatch;
 pub mod gjk_epa;
 pub mod manifold;
@@ -14,7 +16,9 @@ pub mod util;
 
 pub use box_box::box_box_manifold;
 pub use box_plane::box_plane_manifold;
+pub use capsule_capsule::capsule_capsule_manifold;
 pub use capsule_plane::capsule_plane_manifold;
+pub use capsule_sphere::capsule_sphere_manifold;
 pub use dispatch::{CollisionDispatch, CollideFn};
 pub use gjk_epa::{convex_convex_manifold, convex_convex_swapped};
 pub use manifold::{ContactManifold, ContactPoint};

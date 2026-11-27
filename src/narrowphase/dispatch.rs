@@ -6,7 +6,9 @@
 use crate::body::Body;
 use crate::narrowphase::box_box::box_box_manifold;
 use crate::narrowphase::box_plane::box_plane_manifold;
+use crate::narrowphase::capsule_capsule::capsule_capsule_manifold;
 use crate::narrowphase::capsule_plane::capsule_plane_manifold;
+use crate::narrowphase::capsule_sphere::capsule_sphere_manifold;
 use crate::narrowphase::gjk_epa::{convex_convex_manifold, convex_convex_swapped};
 use crate::narrowphase::manifold::ContactManifold;
 use crate::narrowphase::sphere_box::sphere_box_manifold;
@@ -41,6 +43,9 @@ fn plane_box(a: &Body, b: &Body) -> Option<ContactManifold> {
 fn plane_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
     capsule_plane_manifold(b, a).map(flip_manifold)
 }
+fn sphere_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
+    capsule_sphere_manifold(b, a).map(flip_manifold)
+}
 
 /// Таблица collide_fn[A][B]. `None` в ячейке означает «пара не зарегистрирована» —
 /// так обрабатывается только plane-plane (обе статичные формы).
@@ -60,12 +65,13 @@ impl CollisionDispatch {
         out.register(ShapeType::Plane, ShapeType::Sphere, plane_sphere);
         out.register(ShapeType::Box, ShapeType::Plane, box_plane_manifold);
         out.register(ShapeType::Plane, ShapeType::Box, plane_box);
-        // Фаза 4: капсулы идут через общий support-путь, plane — аналитически.
-        out.register(ShapeType::Capsule, ShapeType::Capsule, convex_convex_manifold);
+        // Капсула = отрезок ⊕ сфера: capsule/capsule и capsule/sphere решаются
+        // аналитически. Box/capsule остаётся на общем support-пути.
+        out.register(ShapeType::Capsule, ShapeType::Capsule, capsule_capsule_manifold);
         out.register(ShapeType::Capsule, ShapeType::Box, convex_convex_manifold);
         out.register(ShapeType::Box, ShapeType::Capsule, convex_convex_swapped);
-        out.register(ShapeType::Capsule, ShapeType::Sphere, convex_convex_manifold);
-        out.register(ShapeType::Sphere, ShapeType::Capsule, convex_convex_swapped);
+        out.register(ShapeType::Capsule, ShapeType::Sphere, capsule_sphere_manifold);
+        out.register(ShapeType::Sphere, ShapeType::Capsule, sphere_capsule);
         out.register(ShapeType::Capsule, ShapeType::Plane, capsule_plane_manifold);
         out.register(ShapeType::Plane, ShapeType::Capsule, plane_capsule);
         out
