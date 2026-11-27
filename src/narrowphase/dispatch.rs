@@ -11,6 +11,7 @@ use crate::narrowphase::capsule_capsule::capsule_capsule_manifold;
 use crate::narrowphase::capsule_plane::capsule_plane_manifold;
 use crate::narrowphase::capsule_sphere::capsule_sphere_manifold;
 use crate::narrowphase::convex_hull_plane::convex_hull_plane_manifold;
+use crate::narrowphase::convex_hull_sphere::convex_hull_sphere_manifold;
 use crate::narrowphase::gjk_epa::{convex_convex_manifold, convex_convex_swapped};
 use crate::narrowphase::manifold::ContactManifold;
 use crate::narrowphase::sphere_box::sphere_box_manifold;
@@ -55,6 +56,9 @@ fn box_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
 fn plane_convex_hull(a: &Body, b: &Body) -> Option<ContactManifold> {
     convex_hull_plane_manifold(b, a).map(flip_manifold)
 }
+fn sphere_convex_hull(a: &Body, b: &Body) -> Option<ContactManifold> {
+    convex_hull_sphere_manifold(b, a).map(flip_manifold)
+}
 
 /// Таблица collide_fn[A][B]. `None` в ячейке означает «пара не зарегистрирована» —
 /// так обрабатывается только plane-plane (обе статичные формы).
@@ -83,13 +87,13 @@ impl CollisionDispatch {
         out.register(ShapeType::Sphere, ShapeType::Capsule, sphere_capsule);
         out.register(ShapeType::Capsule, ShapeType::Plane, capsule_plane_manifold);
         out.register(ShapeType::Plane, ShapeType::Capsule, plane_capsule);
-        // ConvexHull — новая форма Фазы 5. Против выпуклых форм идёт через
-        // общий GJK/EPA, против плоскости — аналитический полупространственный путь.
+        // ConvexHull — новая форма Фазы 5. Против плоскости и сферы — аналитика;
+        // против box и другой оболочки остаётся общий GJK/EPA.
         out.register(ShapeType::ConvexHull, ShapeType::ConvexHull, convex_convex_manifold);
         out.register(ShapeType::ConvexHull, ShapeType::Box, convex_convex_manifold);
         out.register(ShapeType::Box, ShapeType::ConvexHull, convex_convex_swapped);
-        out.register(ShapeType::ConvexHull, ShapeType::Sphere, convex_convex_manifold);
-        out.register(ShapeType::Sphere, ShapeType::ConvexHull, convex_convex_swapped);
+        out.register(ShapeType::ConvexHull, ShapeType::Sphere, convex_hull_sphere_manifold);
+        out.register(ShapeType::Sphere, ShapeType::ConvexHull, sphere_convex_hull);
         out.register(ShapeType::ConvexHull, ShapeType::Capsule, convex_convex_manifold);
         out.register(ShapeType::Capsule, ShapeType::ConvexHull, convex_convex_swapped);
         out.register(ShapeType::ConvexHull, ShapeType::Plane, convex_hull_plane_manifold);
