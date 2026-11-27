@@ -1,0 +1,5 @@
+[package]
+name = "fulcrum"
+version = "0.1.0"
+edition = "2024"
+description = "Физический движок архитектуры Jolt на Rust, fixed-point only (Q48.16)"

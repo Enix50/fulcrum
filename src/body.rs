@@ -1,0 +1,232 @@
+//! Тела — аналог JPH Physics/Body/*.
+//!
+//! Дихотомия Settings/Runtime (приём Jolt): BodyCreationSettings — что сказал
+//! пользователь; Body — рантайм-состояние. BodyId = [generation:8 | index:24]
+//! (Jolt: 24-битный индекс, 8-битная последовательность) — инвалидированные
+//! ссылки отсекаются по поколению, не по догадке.
+//!
+//! Отступление от плана: BodyInterface не вводим — граница API в одном крейте
+//! это модульная видимость. TODO(phase8): вернуться при параллелизме.
+
+use crate::aabox::AABox;
+use crate::hash::StableHash;
+use crate::prim::Fixed;
+use crate::quat::Quat;
+use crate::recorder::{SaveState, StateError, StateRecorder};
+use crate::vec3::Vec3;
+
+/// Максимум тел: 2^24 (как Jolt cMaxBodies).
+pub const MAX_BODY_INDEX: u32 = 0x00FF_FFFF;
+
+/// Идентификатор тела. Биты: [generation:8 | index:24].
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct BodyId(pub u32); // пока что pub так как без этого не собирается
+
+impl BodyId {
+	pub const INVALID: Self = Self(u32::MAX);
+
+	#[inline]
+	pub const fn new(index: u32, generation: u8) -> Self {
+		assert!(index <= MAX_BODY_INDEX, "BodyId: index за пределами 24 бит");
+		Self(((generation as u32) << 24) | index)
+	}
+
+	#[inline]
+	pub const fn index(self) -> u32 {
+		self.0 & MAX_BODY_INDEX
+	}
+
+	#[inline]
+	pub const fn generation(self) -> u8 {
+		(self.0 >> 24) as u8
+	}
+
+	#[inline]
+	pub const fn is_invalid(self) -> bool {
+		self.0 == u32::MAX
+	}
+}
+
+impl StableHash for BodyId {
+	#[inline]
+	fn stable_hash(&self, h: &mut u64) {
+		self.0.stable_hash(h);
+	}
+}
+
+impl SaveState for BodyId {
+	fn save_state(&self, recorder: &mut StateRecorder) {
+		recorder.write_u32(self.0);
+	}
+	fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+		*self = BodyId(recorder.read_u32()?);
+		Ok(())
+	}
+}
+
+/// Статичное / кинематическое / динамическое. Порядок = сериализация: не менять.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum MotionType {
+	Static = 0,
+	Kinematic = 1,
+	Dynamic = 2,
+}
+
+impl StableHash for MotionType {
+	#[inline]
+	fn stable_hash(&self, h: &mut u64) {
+		(*self as u8).stable_hash(h);
+	}
+}
+
+/// Настройки создания тела (аналог JPH BodyCreationSettings).
+#[derive(Clone, Debug)]
+pub struct BodyCreationSettings {
+	pub motion_type: MotionType,
+	pub position: Vec3,
+	/// Должен быть единичным (debug_assert в Body::new).
+	pub rotation: Quat,
+	pub linear_velocity: Vec3,
+	pub angular_velocity: Vec3,
+	/// Масса динамического тела; <= 0 -> трактуем как static (политика Jolt).
+	pub mass: Fixed,
+	/// Мировые bounds до первого перемещения.
+	/// TODO(phase2): заменить на shape: ShapeSettings -> Shape (BoundsProvider).
+	pub bounds: AABox,
+	pub object_layer: u16,
+}
+
+impl Default for BodyCreationSettings {
+	fn default() -> Self {
+		Self {
+			motion_type: MotionType::Static,
+			position: Vec3::zero(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			mass: Fixed::ONE,
+			bounds: AABox::zero(),
+			object_layer: 0,
+		}
+	}
+}
+
+/// Динамические свойства движения (аналог JPH MotionProperties).
+/// У static/kinematic — None: их нельзя разгонять импульсами.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionProperties {
+	pub linear_velocity: Vec3,
+	pub angular_velocity: Vec3,
+	pub inverse_mass: Fixed,
+	pub inverse_inertia: Vec3,
+	pub linear_damping: Fixed,
+	pub angular_damping: Fixed,
+	/// Накопленное время ниже порогов сна. TODO(phase2): алгоритм Jolt
+	/// (bounding-сферы по главным осям) вместо скалярного таймера.
+	pub sleep_timer: Fixed,
+}
+
+/// Рантайм-состояние тела.
+#[derive(Clone, Debug)]
+pub struct Body {
+	pub id: BodyId,
+	pub motion_type: MotionType,
+	pub object_layer: u16,
+	/// Позиция центра масс (v0: совпадает с origin).
+	/// TODO(phase5): OffsetCenterOfMassShape разводит COM и origin.
+	pub position: Vec3,
+	pub rotation: Quat,
+	/// Мировые bounds (обновляются интеграцией).
+	pub world_bounds: AABox,
+	/// Some только у динамических тел.
+	pub motion: Option<MotionProperties>,
+	/// Активные тела интегрируются; спящие — нет.
+	pub is_active: bool,
+}
+
+impl Body {
+	pub fn new(id: BodyId, settings: &BodyCreationSettings) -> Self {
+		debug_assert!((settings.rotation.length_squared() - Fixed::ONE).abs() <= Fixed::from_int(4), "Body::new: rotation не единичный");
+		let dynamic = settings.motion_type == MotionType::Dynamic && settings.mass > Fixed::ZERO;
+		let motion = dynamic.then(|| {
+			let inverse_mass = Fixed::ONE / settings.mass;
+			// Инерция — приближение параллелепипеда из bounds.
+			// TODO(phase2): per-shape MassProperties (Jolt Shape::GetMassProperties).
+			let e = settings.bounds.extent();
+			let ex2 = e.x * e.x;
+			let ey2 = e.y * e.y;
+			let ez2 = e.z * e.z;
+			let twelve = Fixed::from_int(12);
+			MotionProperties {
+				linear_velocity: settings.linear_velocity,
+				angular_velocity: settings.angular_velocity,
+				inverse_mass,
+				inverse_inertia: Vec3::new(
+					(Fixed::ONE / settings.mass) * twelve / (ey2 + ez2).max(Fixed::EPSILON),
+					(Fixed::ONE / settings.mass) * twelve / (ex2 + ez2).max(Fixed::EPSILON),
+					(Fixed::ONE / settings.mass) * twelve / (ex2 + ey2).max(Fixed::EPSILON),
+				),
+				linear_damping: Fixed::from_f64(0.05),
+				angular_damping: Fixed::from_f64(0.05),
+				sleep_timer: Fixed::ZERO,
+			}
+		});
+		Self {
+			id,
+			motion_type: settings.motion_type,
+			object_layer: settings.object_layer,
+			position: settings.position,
+			rotation: settings.rotation,
+			world_bounds: settings.bounds.translated(settings.position),
+			motion,
+			is_active: dynamic,
+		}
+	}
+
+	#[inline]
+	pub fn is_static(&self) -> bool {
+		self.motion_type == MotionType::Static
+	}
+
+	#[inline]
+	pub fn is_dynamic(&self) -> bool {
+		self.motion.is_some()
+	}
+
+	#[inline]
+	pub fn is_kinematic(&self) -> bool {
+		self.motion_type == MotionType::Kinematic
+	}
+
+	/// Локальные bounds, перенесённые в мир. Без поворота bounds (AABB vs
+	/// повёрнутый OBB — TODO(phase2) через 8 углов: Jolt AABox::Transformed).
+	pub fn compute_world_bounds(&self, local_bounds: &AABox) -> AABox {
+		// TODO(phase2): center of mass offset влияет на bounds.
+		local_bounds.translated(self.position)
+	}
+}
+
+impl StableHash for Body {
+	/// Порядок полей фиксирован: id, motion_type, layer, position, rotation,
+	/// bounds, active, motion (if any).
+	fn stable_hash(&self, h: &mut u64) {
+		self.id.stable_hash(h);
+		self.motion_type.stable_hash(h);
+		self.object_layer.stable_hash(h);
+		self.position.stable_hash(h);
+		self.rotation.stable_hash(h);
+		self.is_active.stable_hash(h);
+		match &self.motion {
+			Some(m) => {
+				true.stable_hash(h);
+				m.linear_velocity.stable_hash(h);
+				m.angular_velocity.stable_hash(h);
+				m.inverse_mass.stable_hash(h);
+				m.inverse_inertia.stable_hash(h);
+				m.sleep_timer.stable_hash(h);
+			}
+			None => false.stable_hash(h),
+		}
+	}
+}

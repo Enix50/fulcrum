@@ -1,0 +1,154 @@
+//! StateRecorder — аналог JPH StateRecorder: потоковая (де)сериализация
+//! состояния для реплеев и rollback-сейвстейтов (Фаза 8).
+//! Строгое чтение: нехватка данных — ошибка, не UB. Целые — little-endian,
+//! порядок полей фиксируется вручную: сериализация участвует в детерминизме.
+
+use crate::prim::Q64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StateError {
+    /// Запросили больше, чем осталось (порча/несовместимость стрима).
+    OutOfData { needed: usize, remaining: usize },
+}
+
+impl core::fmt::Display for StateError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            StateError::OutOfData { needed, remaining } => {
+                write!(f, "StateRecorder: нужно {needed} байт, осталось {remaining}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+pub struct StateRecorder {
+    buffer: Vec<u8>,
+    read_pos: usize,
+}
+
+impl StateRecorder {
+    pub fn new() -> Self {
+        Self { buffer: Vec::new(), read_pos: 0 }
+    }
+
+    pub fn with_capacity(cap: usize) -> Self {
+        Self { buffer: Vec::with_capacity(cap), read_pos: 0 }
+    }
+
+    /// Записанные данные (write-режим).
+    pub fn bytes(&self) -> &[u8] {
+        &self.buffer
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.buffer.len() - self.read_pos
+    }
+
+    pub fn is_eof(&self) -> bool {
+        self.remaining() == 0
+    }
+
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        self.buffer.extend_from_slice(bytes);
+    }
+
+    pub fn write_i64(&mut self, v: i64) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+
+    pub fn write_u32(&mut self, v: u32) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+
+    pub fn write_bool(&mut self, v: bool) {
+        self.buffer.push(v as u8);
+    }
+
+    pub fn read_bytes_into(&mut self, out: &mut [u8]) -> Result<(), StateError> {
+        let needed = out.len();
+        if self.remaining() < needed {
+            return Err(StateError::OutOfData { needed, remaining: self.remaining() });
+        }
+        out.copy_from_slice(&self.buffer[self.read_pos..self.read_pos + needed]);
+        self.read_pos += needed;
+        Ok(())
+    }
+
+    pub fn read_i64(&mut self) -> Result<i64, StateError> {
+        let mut b = [0u8; 8];
+        self.read_bytes_into(&mut b)?;
+        Ok(i64::from_le_bytes(b))
+    }
+
+    pub fn read_u32(&mut self) -> Result<u32, StateError> {
+        let mut b = [0u8; 4];
+        self.read_bytes_into(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+
+    pub fn read_bool(&mut self) -> Result<bool, StateError> {
+        let mut b = [0u8; 1];
+        self.read_bytes_into(&mut b)?;
+        Ok(b[0] != 0)
+    }
+}
+
+impl Default for StateRecorder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Тип, восстанавливаемый из стрима. Аналог пар JPH StreamOut/StreamIn.
+/// TODO(phase1): макрос для Body/World (ручной порядок полей = детерминизм).
+pub trait SaveState {
+    fn save_state(&self, recorder: &mut StateRecorder);
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError>;
+}
+
+impl<const F: u8> SaveState for Q64<F> {
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        recorder.write_i64(self.raw());
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        *self = Q64::from_raw(recorder.read_i64()?);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prim::Fixed;
+
+    #[test]
+    fn roundtrip() {
+        let mut r = StateRecorder::new();
+        let v = Fixed::from_f64(123.456);
+        v.save_state(&mut r);
+        r.write_u32(0xDEAD_BEEF);
+        r.write_bool(true);
+
+        let mut r2 = StateRecorder { buffer: r.bytes().to_vec(), read_pos: 0 };
+        let mut v2 = Fixed::ZERO;
+        v2.restore_state(&mut r2).unwrap();
+        assert_eq!(v, v2);
+        assert_eq!(r2.read_u32().unwrap(), 0xDEAD_BEEF);
+        assert!(r2.read_bool().unwrap());
+        assert!(r2.is_eof());
+    }
+
+    #[test]
+    fn out_of_data_is_error_not_ub() {
+        let mut r = StateRecorder::new();
+        r.write_u32(1);
+        let mut r2 = StateRecorder { buffer: r.bytes().to_vec(), read_pos: 0 };
+        assert!(matches!(
+            r2.read_i64(),
+            Err(StateError::OutOfData { needed: 8, remaining: 4 })
+        ));
+    }
+}
