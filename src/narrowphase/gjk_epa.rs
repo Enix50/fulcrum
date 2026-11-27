@@ -8,6 +8,7 @@
 //! топологию симплекса в fixed-point ценой O(n^3) на облако (n ≤ 24).
 
 use crate::body::Body;
+use crate::narrowphase::face_clip;
 use crate::narrowphase::manifold::{ContactManifold, ContactPoint};
 use crate::narrowphase::util::flip_manifold;
 use crate::prim::Fixed;
@@ -406,10 +407,11 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
     Some((n, depth, point))
 }
 
-/// Контакты оболочки с кубом: если к опорной плоскости куба одновременно
-/// ближе несколько вершин ребра оболочки, каждая даёт свою точку. Один контакт
-/// переключался между вершинами и раскачивал тело на ребре.
-fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) -> Vec<ContactPoint> {
+/// Прежняя генерация точек по опорным вершинам оболочки. Оставляем её как
+/// запасной источник: отсечение по реальной грани куба теряет вершины,
+/// выходящие за пределы грани, а они дают рычаг, стабилизирующий равновесие
+/// на ребре (регрессия `phase5_edge_balance`).
+fn legacy_hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) -> Vec<ContactPoint> {
     let vertices = flat_vertices(a.shape, a.local_bounds);
     if vertices.is_empty() {
         return vec![ContactPoint::new(fallback, depth)];
@@ -420,7 +422,7 @@ fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) ->
     let dists: Vec<Fixed> = world.iter().map(|p| p.dot(n)).collect();
     let max = dists.iter().copied().fold(dists[0], |m, d| if d > m { d } else { m });
     let b_plane = world_support(b, -n).dot(n);
-    let face_eps = Fixed::from_f64(0.1); // 10 см: ребро почти горизонтально
+    let face_eps = Fixed::from_f64(0.1);
     let mut out = Vec::new();
     for (p, d) in world.iter().zip(dists.iter()) {
         if *d < max - face_eps {
@@ -430,9 +432,6 @@ fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) ->
         if pen <= Fixed::ZERO {
             continue;
         }
-        // Проекция вершины на опорную плоскость куба: как и в одиночном
-        // контакте, она даёт непрерывный рычаг; обрезание по грани ломает
-        // равновесие hull на двух кубах (тест two supports).
         out.push(ContactPoint::new(*p - n * pen, pen));
     }
     if out.is_empty() {
@@ -440,6 +439,24 @@ fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) ->
     } else {
         out
     }
+}
+
+/// Контакты оболочки с кубом: отсечение опорных граней по Jolt плюс
+/// опорные вершины прежнего алгоритма. Первое даёт устойчивое многообразие
+/// на склоне, второе сохраняет равновесие на ребре.
+fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) -> Vec<ContactPoint> {
+    let clipped = face_clip::hull_box_points(a, b, n, depth, fallback);
+    let legacy = legacy_hull_box_points(a, b, n, depth, fallback);
+    let mut out = clipped;
+    for p in legacy {
+        if out.iter().any(|q| (q.position - p.position).length_squared() <= Fixed::from_raw(64)) {
+            continue;
+        }
+        out.push(p);
+    }
+    out.sort_by_key(|p| (p.position.x.raw(), p.position.y.raw(), p.position.z.raw()));
+    out.truncate(4);
+    out
 }
 
 /// Коллизия двух выпуклых тел через общий путь. Нормаль всегда от A к B,

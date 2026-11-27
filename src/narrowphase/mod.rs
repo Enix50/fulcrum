@@ -10,6 +10,7 @@ pub mod capsule_sphere;
 pub mod convex_hull_plane;
 pub mod convex_hull_sphere;
 pub mod dispatch;
+pub mod face_clip;
 pub mod gjk_epa;
 pub mod manifold;
 pub mod sphere_box;
