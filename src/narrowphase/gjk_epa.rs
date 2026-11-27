@@ -5,7 +5,7 @@
 //! Jolt строит colored GJK и polytope-EPA. Здесь инвариант тот же, а
 //! обработка вырождений проще: closest-point и ближайшая грань ищутся
 //! перебором по маленькому облаку опорных точек. Это убирает хрупкую
-//! топологию симплекса в fixed-point ценой O(n^3) на облако (n ≤ 48).
+//! топологию симплекса в fixed-point ценой O(n^3) на облако (n ≤ 24).
 
 use crate::body::Body;
 use crate::narrowphase::manifold::{ContactManifold, ContactPoint};
@@ -14,8 +14,8 @@ use crate::prim::Fixed;
 use crate::shapes::{BoxShape, Shape};
 use crate::vec3::Vec3;
 
-const MAX_ITERS: usize = 48;
-const MAX_POINTS: usize = 48;
+const MAX_ITERS: usize = 24;
+const MAX_POINTS: usize = 24;
 /// Порог для вырожденных граней/рёбер: 4 ulp.
 const EPS: Fixed = Fixed::from_raw(4);
 /// Отклонение ближайшей точки облака от нуля, при котором считаем, что
@@ -49,11 +49,6 @@ fn support_pair(a: &Body, b: &Body, dir: Vec3) -> SupportPoint {
     let pa = world_support(a, dir);
     let pb = world_support(b, -dir);
     SupportPoint { p: pa - pb, pa, pb }
-}
-
-#[inline]
-fn support_diff(a: &Body, b: &Body, dir: Vec3) -> Vec3 {
-    support_pair(a, b, dir).p
 }
 
 /// Набор направлений, покрывающий все октанты: оси + пространственные
@@ -156,48 +151,10 @@ fn closest_on_hull(points: &[SupportPoint]) -> (Vec3, Fixed) {
     (best, best_len)
 }
 
-/// Наружная нормаль грани тетраэдра (от противоположной вершины).
-fn outward_normal(a: Vec3, b: Vec3, c: Vec3, opposite: Vec3) -> Option<Vec3> {
-    let n = (b - a).cross(c - a);
-    if n.length_squared() <= EPS {
-        return None;
-    }
-    let n = n.normalized();
-    Some(if n.dot(opposite - a) > Fixed::ZERO { -n } else { n })
-}
-
-/// Содержит ли тетраэдр начало координат строго внутри.
-fn strict_tetra(v: &[Vec3; 4]) -> bool {
-    let faces = [(0, 1, 2, 3), (0, 1, 3, 2), (0, 2, 3, 1), (1, 2, 3, 0)];
-    for &(i, j, k, o) in &faces {
-        let Some(n) = outward_normal(v[i], v[j], v[k], v[o]) else { return false };
-        if n.dot(v[i]) <= EPS {
-            return false;
-        }
-    }
-    true
-}
-
-/// Начало внутри оболочки облака — значит есть тетраэдр с началом внутри.
-/// Перебор детерминирован порядком точек.
-fn contains_origin(points: &[SupportPoint]) -> bool {
-    for i in 0..points.len() {
-        for j in (i + 1)..points.len() {
-            for k in (j + 1)..points.len() {
-                for l in (k + 1)..points.len() {
-                    if strict_tetra(&[points[i].p, points[j].p, points[k].p, points[l].p]) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-/// GJK-часть: растим облако опорных точек, пока не доказано пересечение
-/// (начало внутри оболочки) или разделение (опорная плоскость не достигает
-/// начала). Возвращает облако для EPA только при пересечении.
+/// GJK-часть: растим облако опорных точек, пока ближайшая точка оболочки не
+/// окажется в самом начале координат или не будет доказано разделение.
+/// Отдельный тест тетраэдра с O(n^4) не нужен: ложное срабатывание отбрасывает
+/// EPA по неположительной глубине, а настоящие пересечения дают depth > 0.
 fn gjk(a: &Body, b: &Body) -> Option<Vec<SupportPoint>> {
     let mut points: Vec<SupportPoint> = Vec::with_capacity(MAX_POINTS);
     for dir in initial_directions(a, b) {
@@ -209,7 +166,7 @@ fn gjk(a: &Body, b: &Body) -> Option<Vec<SupportPoint>> {
     for _ in 0..MAX_ITERS {
         let (q, len_sq) = closest_on_hull(&points);
         if len_sq <= TOUCH_EPS_SQ {
-            return contains_origin(&points).then_some(points);
+            return Some(points);
         }
         let dir = -q;
         let s = support_pair(a, b, dir);
@@ -231,12 +188,12 @@ fn gjk(a: &Body, b: &Body) -> Option<Vec<SupportPoint>> {
     None
 }
 
-/// Грань оболочки, дающая наименьшую глубину проникновения, вместе с
-/// барицентриками проекции начала координат на эту грань.
+/// Грань оболочки, ближайшая к началу координат, вместе с барицентриками
+/// проекции нуля на эту грань.
 #[derive(Clone, Copy)]
 struct Face {
     normal: Vec3,
-    depth: Fixed,
+    d: Fixed,
     i: usize,
     j: usize,
     k: usize,
@@ -244,9 +201,10 @@ struct Face {
     v: Fixed,
 }
 
-/// EPA-критерий в форме «минимум support по направлению»: у симметричных
-/// форм он предпочитает истинную нормаль, а не ближайшую внутреннюю грань.
-fn nearest_hull_face(a: &Body, b: &Body, points: &[SupportPoint]) -> Option<Face> {
+/// Классический EPA-критерий: из настоящих граней оболочки берём ту, чья
+/// плоскость ближе к началу координат. Support по нормали считается один раз
+/// за итерацию в `epa`, а не для каждой тройки точек.
+fn nearest_hull_face(points: &[SupportPoint]) -> Option<Face> {
     let mut best: Option<Face> = None;
     for require_hull_face in [true, false] {
         for i in 0..points.len() {
@@ -269,9 +227,8 @@ fn nearest_hull_face(a: &Body, b: &Body, points: &[SupportPoint]) -> Option<Face
                     if require_hull_face && points.iter().any(|s| n.dot(s.p) > d + EPS) {
                         continue;
                     }
-                    let depth = support_diff(a, b, n).dot(n);
-                    if best.map_or(true, |f| depth < f.depth) {
-                        best = Some(Face { normal: n, depth, i, j, k, u, v });
+                    if best.map_or(true, |f| d < f.d) {
+                        best = Some(Face { normal: n, d, i, j, k, u, v });
                     }
                 }
             }
@@ -283,35 +240,42 @@ fn nearest_hull_face(a: &Body, b: &Body, points: &[SupportPoint]) -> Option<Face
     None
 }
 
-/// EPA-часть: добавляем опорную точку в направлении лучшей грани; по
-/// сходимости возвращаем нормаль, глубину и середину контакта на поверхностях.
+/// EPA-часть: расширяем оболочку опорной точкой в направлении ближайшей
+/// грани. Лучшая нормаль запоминается по depth (один support на итерацию):
+/// последующие грани могут выродиться при заполнении облака.
 fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec3)> {
     let mut points = initial.to_vec();
-    let mut best: Option<Face> = None;
+    let mut best: Option<(Face, Fixed)> = None;
+    let mut stagnant = 0usize;
     for _ in 0..MAX_ITERS {
-        let face = nearest_hull_face(a, b, &points)?;
-        // лучшая грань за все итерации: позже облако может выродиться и
-        // вернуть менее глубокую грань, но настоящий MTV уже найден.
-        if best.map_or(true, |b| face.depth < b.depth) {
-            best = Some(face);
-        }
-        // Симметричные грани дают одинаковую глубину: пока добавляются новые
-        // опорные точки, продолжаем даже без немедленного выигрыша в depth.
+        let face = nearest_hull_face(&points)?;
         let s = support_pair(a, b, face.normal);
-        if points.iter().any(|e| e.p == s.p) || points.len() >= MAX_POINTS {
+        let depth = s.p.dot(face.normal);
+        if best.map_or(true, |(_, bd)| depth < bd) {
+            best = Some((face, depth));
+            stagnant = 0;
+        } else {
+            stagnant += 1;
+            if stagnant >= 4 {
+                break;
+            }
+        }
+        if depth - face.d <= EPS
+            || points.iter().any(|e| e.p == s.p)
+            || points.len() >= MAX_POINTS
+        {
             break;
         }
         points.push(s);
     }
-    let face = best?;
-    if face.depth <= Fixed::ZERO {
+    let (face, mut depth) = best?;
+    if depth <= Fixed::ZERO {
         return None;
     }
     // Финальная проверка осей: при симметричных формах лучшая грань может
     // быть наклонена на 1–2 ulp; осевой support даёт точный MTV. Оси
     // перебираются в фиксированном порядке, поэтому выбор детерминирован.
     let mut n = face.normal;
-    let mut depth = face.depth;
     let mut refined_support = None;
     let mut candidates = vec![
         Vec3::axis_x(), -Vec3::axis_x(),
