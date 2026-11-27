@@ -4,10 +4,11 @@
 
 ## Текущее состояние (обновляется после каждого коммита)
 
-- Фазы 0–2 закрыты: box-box SAT/клиппинг, SI-солвер с warm starting и NGS,
-  острова и sphere-сон по Jolt; пирамида 10×10 стоит 600 тиков, реплей
+- Фазы 0–3 закрыты: box-box SAT/клиппинг, SI-солвер с warm starting и NGS,
+  острова и sphere-сон по Jolt, sphere/plane с dispatch-таблицей и RayCast v1;
+  пирамида 10×10 стоит 600 тиков, «дождь» из 500 тел устойчив, реплей
   бит-точен, контрольные величины Jolt запечены в oracle-тесте.
-  Следующий вход — Фаза 3: Sphere и Plane + рождение диспетчера.
+  Следующий вход — Фаза 4: ConvexObject + GJK/EPA (стабилизация корня коллизий).
 - 2026-11-27 — baseline зафиксирован: весь текущий код и документы вошли в
   первый коммит; `cargo test -p fulcrum` зелёный (22 unit + 2 integration).
 
@@ -27,6 +28,7 @@
 - Фаза 3: добавлены `SphereShape` и `PlaneShape` (полупространство с отрицательной сплошной стороной и ограниченным AABB), общий `Shape` вместо `Option<BoxShape>` у тела; golden-хеши Фазы 2 не сдвинулись.
 - Фаза 3: `CollisionDispatch` на 3×3 пар (sphere-sphere, sphere-box, sphere-plane, box-plane + swap-обёртки) подключён к `PhysicsSystem`; солвер работает с многообразием любой формы; «дождь» 500 тел на плоскости устойчив и битово детерминирован.
 - Фаза 3: аналитический `RayCast` для box/sphere/plane с `RayCastCollector` (Any/Closest, early-out) и обходом тела через `PhysicsSystem`; канал manifold → constraint явно документирован как формо-независимый.
+- docs: закрыта Фаза 3, следующий вход — Фаза 4 (ConvexObject + GJK/EPA).
 
 ---
 
