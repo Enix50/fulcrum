@@ -1,0 +1,426 @@
+//! Общий выпуклый путь Фазы 4: GJK-поиск пересечения и EPA-глубина.
+//! Всё считается в Fixed; пороги заданы в ulp, без float-epsilon.
+//! Аналитические пары остаются fast-path и через этот модуль не идут.
+//!
+//! Jolt строит colored GJK и polytope-EPA. Здесь инвариант тот же, а
+//! обработка вырождений проще: closest-point и ближайшая грань ищутся
+//! перебором по маленькому облаку опорных точек. Это убирает хрупкую
+//! топологию симплекса в fixed-point ценой O(n^3) на облако (n ≤ 48).
+
+use crate::body::Body;
+use crate::narrowphase::manifold::{ContactManifold, ContactPoint};
+use crate::narrowphase::util::flip_manifold;
+use crate::prim::Fixed;
+use crate::shapes::{BoxShape, Shape};
+use crate::vec3::Vec3;
+
+const MAX_ITERS: usize = 48;
+const MAX_POINTS: usize = 48;
+/// Порог для вырожденных граней/рёбер: 4 ulp.
+const EPS: Fixed = Fixed::from_raw(4);
+/// Отклонение ближайшей точки облака от нуля, при котором считаем, что
+/// начало координат лежит на границе/внутри облака. 1 ulp ≈ 0.015 мм.
+const TOUCH_EPS_SQ: Fixed = Fixed::from_raw(1);
+
+/// Мировая support-точка. Для тел Фазы 1 без формы сохраняем box-fallback,
+/// чтобы общий путь не менял биты старых сцен.
+fn world_support(body: &Body, dir: Vec3) -> Vec3 {
+    let fallback = Shape::Box(BoxShape::new(body.local_bounds.extent() * Fixed::HALF));
+    let shape = body.shape.unwrap_or(fallback);
+    let local_dir = body.rotation.conjugate().rotate_vec3(dir);
+    let local = shape
+        .convex_support(local_dir)
+        .expect("GJK: плоскость не является ограниченной выпуклой формой");
+    body.rotation.rotate_vec3(local) + body.position
+}
+
+/// Опорная точка разности Минковского плюс сами точки A и B. Пара точек
+/// нужна для барицентрик: из вершин грани получается контакт на поверхностях
+/// обеих форм, а не произвольный угол box при нулевой компоненте dir.
+#[derive(Clone, Copy)]
+struct SupportPoint {
+    p: Vec3,
+    pa: Vec3,
+    pb: Vec3,
+}
+
+#[inline]
+fn support_pair(a: &Body, b: &Body, dir: Vec3) -> SupportPoint {
+    let pa = world_support(a, dir);
+    let pb = world_support(b, -dir);
+    SupportPoint { p: pa - pb, pa, pb }
+}
+
+#[inline]
+fn support_diff(a: &Body, b: &Body, dir: Vec3) -> Vec3 {
+    support_pair(a, b, dir).p
+}
+
+/// Набор направлений, покрывающий все октанты: оси + пространственные
+/// диагонали. Симметрия важна для детерминизма и сходимости EPA.
+fn initial_directions(a: &Body, b: &Body) -> Vec<Vec3> {
+    let one = Fixed::ONE;
+    let mut dirs = Vec::with_capacity(15);
+    for axis in [Vec3::axis_x(), Vec3::axis_y(), Vec3::axis_z()] {
+        dirs.push(axis);
+        dirs.push(-axis);
+    }
+    for sx in [one, -one] {
+        for sy in [one, -one] {
+            for sz in [one, -one] {
+                dirs.push(Vec3::new(sx, sy, sz));
+            }
+        }
+    }
+    let between = b.position - a.position;
+    if between.length_squared() > Fixed::EPSILON {
+        dirs.push(between);
+    }
+    dirs
+}
+
+/// Ближайшая к началу координат точка отрезка.
+fn closest_on_segment(a: Vec3, b: Vec3) -> Vec3 {
+    let ab = b - a;
+    let den = ab.dot(ab);
+    if den <= EPS {
+        return a;
+    }
+    let t = (-a.dot(ab) / den).clamp(Fixed::ZERO, Fixed::ONE);
+    a + ab * t
+}
+
+/// Барицентрические координаты проекции нуля на треугольник, если проекция
+/// лежит внутри. det считается в Fixed (i128 внутри mul/div).
+fn triangle_barycentric(a: Vec3, b: Vec3, c: Vec3) -> Option<(Fixed, Fixed)> {
+    let ab = b - a;
+    let ac = c - a;
+    let d00 = ab.dot(ab);
+    let d01 = ab.dot(ac);
+    let d11 = ac.dot(ac);
+    let det = d00 * d11 - d01 * d01;
+    if det <= EPS {
+        return None;
+    }
+    let d20 = -a.dot(ab);
+    let d21 = -a.dot(ac);
+    let u = (d11 * d20 - d01 * d21) / det;
+    let v = (d00 * d21 - d01 * d20) / det;
+    if u >= Fixed::ZERO && v >= Fixed::ZERO && u + v <= Fixed::ONE {
+        Some((u, v))
+    } else {
+        None
+    }
+}
+
+/// Ближайшая к нулю точка выпуклой оболочки облака: перебор вершин, рёбер
+/// и треугольников. Внутренние треугольники не портят результат — ближайшая
+/// точка внутренняя быть не может, пока начало снаружи оболочки.
+fn closest_on_hull(points: &[SupportPoint]) -> (Vec3, Fixed) {
+    let mut best = points[0].p;
+    let mut best_len = best.length_squared();
+    for s in points {
+        let l = s.p.length_squared();
+        if l < best_len {
+            best = s.p;
+            best_len = l;
+        }
+    }
+    for i in 0..points.len() {
+        for j in (i + 1)..points.len() {
+            let q = closest_on_segment(points[i].p, points[j].p);
+            let l = q.length_squared();
+            if l < best_len {
+                best = q;
+                best_len = l;
+            }
+        }
+    }
+    for i in 0..points.len() {
+        for j in (i + 1)..points.len() {
+            for k in (j + 1)..points.len() {
+                let (u, v) = match triangle_barycentric(points[i].p, points[j].p, points[k].p) {
+                    Some(b) => b,
+                    None => continue,
+                };
+                let q = points[i].p + (points[j].p - points[i].p) * u
+                    + (points[k].p - points[i].p) * v;
+                let l = q.length_squared();
+                if l < best_len {
+                    best = q;
+                    best_len = l;
+                }
+            }
+        }
+    }
+    (best, best_len)
+}
+
+/// Наружная нормаль грани тетраэдра (от противоположной вершины).
+fn outward_normal(a: Vec3, b: Vec3, c: Vec3, opposite: Vec3) -> Option<Vec3> {
+    let n = (b - a).cross(c - a);
+    if n.length_squared() <= EPS {
+        return None;
+    }
+    let n = n.normalized();
+    Some(if n.dot(opposite - a) > Fixed::ZERO { -n } else { n })
+}
+
+/// Содержит ли тетраэдр начало координат строго внутри.
+fn strict_tetra(v: &[Vec3; 4]) -> bool {
+    let faces = [(0, 1, 2, 3), (0, 1, 3, 2), (0, 2, 3, 1), (1, 2, 3, 0)];
+    for &(i, j, k, o) in &faces {
+        let Some(n) = outward_normal(v[i], v[j], v[k], v[o]) else { return false };
+        if n.dot(v[i]) <= EPS {
+            return false;
+        }
+    }
+    true
+}
+
+/// Начало внутри оболочки облака — значит есть тетраэдр с началом внутри.
+/// Перебор детерминирован порядком точек.
+fn contains_origin(points: &[SupportPoint]) -> bool {
+    for i in 0..points.len() {
+        for j in (i + 1)..points.len() {
+            for k in (j + 1)..points.len() {
+                for l in (k + 1)..points.len() {
+                    if strict_tetra(&[points[i].p, points[j].p, points[k].p, points[l].p]) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// GJK-часть: растим облако опорных точек, пока не доказано пересечение
+/// (начало внутри оболочки) или разделение (опорная плоскость не достигает
+/// начала). Возвращает облако для EPA только при пересечении.
+fn gjk(a: &Body, b: &Body) -> Option<Vec<SupportPoint>> {
+    let mut points: Vec<SupportPoint> = Vec::with_capacity(MAX_POINTS);
+    for dir in initial_directions(a, b) {
+        let s = support_pair(a, b, dir);
+        if !points.iter().any(|e| e.p == s.p) && points.len() < MAX_POINTS {
+            points.push(s);
+        }
+    }
+    for _ in 0..MAX_ITERS {
+        let (q, len_sq) = closest_on_hull(&points);
+        if len_sq <= TOUCH_EPS_SQ {
+            return contains_origin(&points).then_some(points);
+        }
+        let dir = -q;
+        let s = support_pair(a, b, dir);
+        // s.p·dir ≤ q·dir — опорная плоскость лежит по ту же сторону от
+        // начала, что и ближайшая точка: тела разделены.
+        if s.p.dot(dir) <= q.dot(dir) {
+            return None;
+        }
+        if points.iter().any(|e| e.p == s.p) {
+            // Худший случай: опора уже есть, но она за началом координат —
+            // значит отрезок [q, p] пересекает начало.
+            return (s.p.dot(dir) > Fixed::ZERO).then_some(points);
+        }
+        if points.len() >= MAX_POINTS {
+            return None;
+        }
+        points.push(s);
+    }
+    None
+}
+
+/// Грань оболочки, дающая наименьшую глубину проникновения, вместе с
+/// барицентриками проекции начала координат на эту грань.
+#[derive(Clone, Copy)]
+struct Face {
+    normal: Vec3,
+    depth: Fixed,
+    i: usize,
+    j: usize,
+    k: usize,
+    u: Fixed,
+    v: Fixed,
+}
+
+/// EPA-критерий в форме «минимум support по направлению»: у симметричных
+/// форм он предпочитает истинную нормаль, а не ближайшую внутреннюю грань.
+fn nearest_hull_face(a: &Body, b: &Body, points: &[SupportPoint]) -> Option<Face> {
+    let mut best: Option<Face> = None;
+    for require_hull_face in [true, false] {
+        for i in 0..points.len() {
+            for j in (i + 1)..points.len() {
+                for k in (j + 1)..points.len() {
+                    let (pa, pb, pc) = (points[i].p, points[j].p, points[k].p);
+                    let n = (pb - pa).cross(pc - pa);
+                    if n.length_squared() <= EPS {
+                        continue;
+                    }
+                    let n = n.normalized();
+                    let n = if n.dot(pa) < Fixed::ZERO { -n } else { n };
+                    let d = n.dot(pa);
+                    let (u, v) = match triangle_barycentric(pa, pb, pc) {
+                        Some(uv) => uv,
+                        None => continue,
+                    };
+                    // Начало внутри оболочки: настоящая грань имеет все точки
+                    // в полупространстве n·p <= d.
+                    if require_hull_face && points.iter().any(|s| n.dot(s.p) > d + EPS) {
+                        continue;
+                    }
+                    let depth = support_diff(a, b, n).dot(n);
+                    if best.map_or(true, |f| depth < f.depth) {
+                        best = Some(Face { normal: n, depth, i, j, k, u, v });
+                    }
+                }
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
+}
+
+/// EPA-часть: добавляем опорную точку в направлении лучшей грани; по
+/// сходимости возвращаем нормаль, глубину и середину контакта на поверхностях.
+fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec3)> {
+    let mut points = initial.to_vec();
+    let mut best: Option<Face> = None;
+    for _ in 0..MAX_ITERS {
+        let face = nearest_hull_face(a, b, &points)?;
+        // лучшая грань за все итерации: позже облако может выродиться и
+        // вернуть менее глубокую грань, но настоящий MTV уже найден.
+        if best.map_or(true, |b| face.depth < b.depth) {
+            best = Some(face);
+        }
+        // Симметричные грани дают одинаковую глубину: пока добавляются новые
+        // опорные точки, продолжаем даже без немедленного выигрыша в depth.
+        let s = support_pair(a, b, face.normal);
+        if points.iter().any(|e| e.p == s.p) || points.len() >= MAX_POINTS {
+            break;
+        }
+        points.push(s);
+    }
+    let face = best?;
+    if face.depth <= Fixed::ZERO {
+        return None;
+    }
+    // Финальная проверка осей: при симметричных формах лучшая грань может
+    // быть наклонена на 1–2 ulp; осевой support даёт точный MTV. Оси
+    // перебираются в фиксированном порядке, поэтому выбор детерминирован.
+    let mut n = face.normal;
+    let mut depth = face.depth;
+    let mut refined_support = None;
+    let mut candidates = vec![
+        Vec3::axis_x(), -Vec3::axis_x(),
+        Vec3::axis_y(), -Vec3::axis_y(),
+        Vec3::axis_z(), -Vec3::axis_z(),
+    ];
+    let between = b.position - a.position;
+    if between.length_squared() > Fixed::EPSILON {
+        candidates.push(between.normalized());
+    }
+    for dir in candidates {
+        let s = support_pair(a, b, dir);
+        let d = s.p.dot(dir);
+        if d + EPS < depth {
+            n = dir;
+            depth = d;
+            refined_support = Some(s);
+        }
+    }
+    if depth <= Fixed::ZERO {
+        return None;
+    }
+    let point = if let Some(s) = refined_support {
+        (s.pa + s.pb) * Fixed::HALF
+    } else {
+        // Блицентрики грани разности дают те же веса для точек на поверхностях
+        // A и B: не берём произвольный угол box при нулевой компоненте dir.
+        let w = Fixed::ONE - face.u - face.v;
+        let pa = points[face.i].pa * w + points[face.j].pa * face.u + points[face.k].pa * face.v;
+        let pb = points[face.i].pb * w + points[face.j].pb * face.u + points[face.k].pb * face.v;
+        (pa + pb) * Fixed::HALF
+    };
+    Some((n, depth, point))
+}
+
+/// Коллизия двух выпуклых тел через общий путь. Нормаль всегда от A к B,
+/// точка контакта — середина поверхностных точек с весами грани EPA.
+pub fn convex_convex_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
+    let points = gjk(a, b)?;
+    let (n, penetration, point) = epa(a, b, &points)?;
+    Some(ContactManifold {
+        a: a.id,
+        b: b.id,
+        normal: n,
+        points: vec![ContactPoint::new(point, penetration)],
+    })
+}
+
+/// A и B поменялись местами: считаем в прямом порядке и переворачиваем нормаль.
+pub fn convex_convex_swapped(a: &Body, b: &Body) -> Option<ContactManifold> {
+    convex_convex_manifold(b, a).map(flip_manifold)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::{BodyCreationSettings, BodyId, MotionType};
+    use crate::shapes::{CapsuleShape, SphereShape};
+
+    fn body(id: u32, shape: Shape, y: f64) -> Body {
+        Body::new(
+            BodyId::new(id, 0),
+            &BodyCreationSettings {
+                motion_type: MotionType::Dynamic,
+                position: Vec3::new(Fixed::ZERO, Fixed::from_f64(y), Fixed::ZERO),
+                mass: Fixed::ONE,
+                shape: Some(shape),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn separated_spheres_have_no_contact() {
+        let a = body(0, SphereShape::new(Fixed::ONE).into(), 0.0);
+        let b = body(1, SphereShape::new(Fixed::ONE).into(), 3.0);
+        assert!(convex_convex_manifold(&a, &b).is_none());
+    }
+
+    #[test]
+    fn overlapping_spheres_give_vertical_normal() {
+        let a = body(0, SphereShape::new(Fixed::ONE).into(), 0.0);
+        let b = body(1, SphereShape::new(Fixed::ONE).into(), 1.5);
+        let m = convex_convex_manifold(&a, &b).expect("контакт");
+        assert!((m.normal - Vec3::axis_y()).length_squared().to_f64() < 1e-3);
+        assert!((m.points[0].penetration.to_f64() - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn reverse_argument_order_flips_normal() {
+        let a = body(0, SphereShape::new(Fixed::ONE).into(), 0.0);
+        let b = body(1, SphereShape::new(Fixed::ONE).into(), 1.5);
+        let direct = convex_convex_manifold(&a, &b).expect("контакт");
+        let reverse = convex_convex_manifold(&b, &a).expect("контакт");
+        assert_eq!(reverse.normal, -direct.normal);
+        assert_eq!(reverse.points, direct.points);
+        // Обёртка диспетчера возвращает нормаль от первого аргумента ко второму.
+        let wrapper = convex_convex_swapped(&a, &b).expect("контакт");
+        assert_eq!(wrapper.normal, direct.normal);
+    }
+
+    #[test]
+    fn capsule_box_overlap_is_detected() {
+        // Капсула сверху куба: минимальное проникновение по Y.
+        let a = body(0, CapsuleShape::new(Fixed::HALF, Fixed::HALF).into(), 2.8);
+        let b = body(1, Shape::Box(BoxShape::new(Vec3::splat(Fixed::ONE))), 1.0);
+        let m = convex_convex_manifold(&a, &b).expect("капсула касается куба");
+        assert!(m.points[0].penetration > Fixed::ZERO);
+        // Нормаль от капсулы к кубу: куб ниже, значит −Y.
+        assert_eq!(m.normal, -Vec3::axis_y());
+    }
+}

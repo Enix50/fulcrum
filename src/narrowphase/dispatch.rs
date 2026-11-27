@@ -1,11 +1,13 @@
 //! CollisionDispatch v1 — таблица `collide_fn[ShapeTypeA][ShapeTypeB]`.
 //! Аналог Jolt `CollisionDispatch::sCollideShapeVsShape`: известные пары
-//! регистрируются явно, симметрию даёт swap-обёртка. Модули box/sphere/plane
-//! остаются отдельными; общего GJK здесь ещё нет (Фаза 4).
+//! регистрируются явно, симметрию даёт swap-обёртка. Аналитические пары —
+//! fast-path; капсулы идут через общий GJK/EPA (Фаза 4).
 
 use crate::body::Body;
 use crate::narrowphase::box_box::box_box_manifold;
 use crate::narrowphase::box_plane::box_plane_manifold;
+use crate::narrowphase::capsule_plane::capsule_plane_manifold;
+use crate::narrowphase::gjk_epa::{convex_convex_manifold, convex_convex_swapped};
 use crate::narrowphase::manifold::ContactManifold;
 use crate::narrowphase::sphere_box::sphere_box_manifold;
 use crate::narrowphase::sphere_plane::sphere_plane_manifold;
@@ -21,6 +23,7 @@ fn idx(t: ShapeType) -> usize {
         ShapeType::Box => 0,
         ShapeType::Sphere => 1,
         ShapeType::Plane => 2,
+        ShapeType::Capsule => 3,
     }
 }
 
@@ -35,16 +38,19 @@ fn plane_sphere(a: &Body, b: &Body) -> Option<ContactManifold> {
 fn plane_box(a: &Body, b: &Body) -> Option<ContactManifold> {
     box_plane_manifold(b, a).map(flip_manifold)
 }
+fn plane_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
+    capsule_plane_manifold(b, a).map(flip_manifold)
+}
 
-/// Таблица из 3×3 ячеек. `None` в ячейке означает «пара не зарегистрирована» —
-/// в v1 так обрабатывается только plane-plane (обе статичные формы).
+/// Таблица collide_fn[A][B]. `None` в ячейке означает «пара не зарегистрирована» —
+/// так обрабатывается только plane-plane (обе статичные формы).
 pub struct CollisionDispatch {
-    table: [[Option<CollideFn>; 3]; 3],
+    table: [[Option<CollideFn>; 4]; 4],
 }
 
 impl CollisionDispatch {
     pub fn new() -> Self {
-        let mut out = Self { table: [[None; 3]; 3] };
+        let mut out = Self { table: [[None; 4]; 4] };
         out.register(ShapeType::Box, ShapeType::Box, box_box_manifold);
         out.register(ShapeType::Sphere, ShapeType::Sphere, sphere_sphere_manifold);
         out.register(ShapeType::Plane, ShapeType::Plane, no_contact);
@@ -54,6 +60,14 @@ impl CollisionDispatch {
         out.register(ShapeType::Plane, ShapeType::Sphere, plane_sphere);
         out.register(ShapeType::Box, ShapeType::Plane, box_plane_manifold);
         out.register(ShapeType::Plane, ShapeType::Box, plane_box);
+        // Фаза 4: капсулы идут через общий support-путь, plane — аналитически.
+        out.register(ShapeType::Capsule, ShapeType::Capsule, convex_convex_manifold);
+        out.register(ShapeType::Capsule, ShapeType::Box, convex_convex_manifold);
+        out.register(ShapeType::Box, ShapeType::Capsule, convex_convex_swapped);
+        out.register(ShapeType::Capsule, ShapeType::Sphere, convex_convex_manifold);
+        out.register(ShapeType::Sphere, ShapeType::Capsule, convex_convex_swapped);
+        out.register(ShapeType::Capsule, ShapeType::Plane, capsule_plane_manifold);
+        out.register(ShapeType::Plane, ShapeType::Capsule, plane_capsule);
         out
     }
 
@@ -88,9 +102,9 @@ mod tests {
     use crate::vec3::Vec3;
 
     #[test]
-    fn table_covers_all_nine_cells() {
+    fn table_covers_all_pair_cells() {
         let d = CollisionDispatch::new();
-        let types = [ShapeType::Box, ShapeType::Sphere, ShapeType::Plane];
+        let types = [ShapeType::Box, ShapeType::Sphere, ShapeType::Plane, ShapeType::Capsule];
         for a in types {
             for b in types {
                 assert!(d.get(a, b).is_some(), "не зарегистрирована пара {a:?}/{b:?}");

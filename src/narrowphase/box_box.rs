@@ -285,7 +285,8 @@ fn make_contacts(a: &OrBox, b: &OrBox, candidate: &Candidate, normal: Vec3) -> V
 }
 
 /// Box-box manifold. `None` — гарантированное разделение по хотя бы одной оси.
-/// TODO(phase4): отдельный edge-edge путь для кросс-осей вместо обобщённого клиппинга.
+/// Кросс-оси закрываются уточнённым выбором reference-грани; отдельный
+/// edge-edge путь Jolt запланирован в Фазе 7 вместе с качеством многообразий.
 pub fn box_box_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     let ob_a = OrBox::from_body(a);
     let ob_b = OrBox::from_body(b);

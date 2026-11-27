@@ -49,8 +49,8 @@ impl<const FRAC_BITS: u8> Q64<FRAC_BITS> {
     pub const ZERO: Self = Self(0);
     pub const ONE: Self = Self(1i64 << FRAC_BITS);
     pub const HALF: Self = Self((1i64 << FRAC_BITS) / 2);
-    /// 1 ulp — все пороги сходимости в кратных EPSILON, не float-epsilon.
-    /// TODO(phase4): унифицировать пороги narrow phase через EPSILON.
+    /// 1 ulp — все пороги сходимости в кратных EPSILON, не float-epsilon
+    /// (в GJK/EPA вырожденные грани отсекаются порогом в 4 ulp).
     pub const EPSILON: Self = Self(1);
     pub const MAX: Self = Self((i64::MAX >> FRAC_BITS) << FRAC_BITS);
 

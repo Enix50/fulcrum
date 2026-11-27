@@ -41,7 +41,7 @@ impl Vec3 {
     pub fn length(self) -> Fixed { self.length_squared().sqrt() }
 
     /// Политика как в Jolt: нулевая длина — явный фейл, не NaN.
-    /// TODO(phase4): narrow phase нормализует только гарантированно ненулевое.
+    /// Support-функции и GJK/EPA проверяют длину до нормализации.
     #[inline]
     pub fn normalized(self) -> Self {
         let l = self.length();
