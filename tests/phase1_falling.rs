@@ -1,9 +1,8 @@
 //! Фаза 1: сцена падающих тел — детерминизм, сон, бродфаза.
 //!
-//! Golden-цепочка здесь сравнивает ДВА прогона в одном процессе (одни биты).
+//! Golden-цепочка сравнивает ДВА прогона в одном процессе и запечённый
+//! `FALLING_GOLDEN` — защита от незаметной смены битов интеграции/состояния.
 //! Cross-platform инвариант обеспечен целочисленностью (см. determinism_golden).
-//! Финальный хеш печатается — выпеките его как константу после первого
-//! осознанного прогона (защита от незаметной смены битов интеграции).
 
 use fulcrum::{AABox, BodyCreationSettings, BodyId, MotionType, PhysicsSystem, Vec3};
 use fulcrum::{FIXED_DT_RAW, Fixed, MAX_CATCHUP_TICKS};
@@ -42,6 +41,9 @@ fn make_world(seed: u64, gravity: bool) -> (PhysicsSystem, Vec<BodyId>) {
 }
 
 const STEPS: usize = 600;
+/// Запечён после включения `world_bounds` в `Body::stable_hash`. Пересчитывать
+/// можно только при осознанном изменении формата, не «подгонять под код».
+const FALLING_GOLDEN: u64 = 10421862566713054222;
 
 fn run_chain(gravity: bool) -> Vec<u64> {
 	let (mut world, _) = make_world(0xC0FFEE, gravity);
@@ -79,7 +81,7 @@ fn falling_bodies_bit_deterministic() {
 	let a = run_chain(true);
 	let b = run_chain(true);
 	assert_eq!(a, b, "хеш-цепочки двух прогонов разошлись");
-	eprintln!("bake me: const FALLING_GOLDEN: u64 = {last};");
+	assert_eq!(last, FALLING_GOLDEN, "биты интеграции/состояния изменились");
 }
 
 #[test]

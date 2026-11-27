@@ -144,6 +144,8 @@ pub struct Body {
 	/// TODO(phase5): OffsetCenterOfMassShape разводит COM и origin.
 	pub position: Vec3,
 	pub rotation: Quat,
+	/// Локальные bounds из Settings (TODO(phase2): из формы).
+	pub local_bounds: AABox,
 	/// Мировые bounds (обновляются интеграцией).
 	pub world_bounds: AABox,
 	/// Some только у динамических тел.
@@ -185,6 +187,7 @@ impl Body {
 			object_layer: settings.object_layer,
 			position: settings.position,
 			rotation: settings.rotation,
+			local_bounds: settings.bounds,
 			world_bounds: settings.bounds.translated(settings.position),
 			motion,
 			is_active: dynamic,
@@ -206,11 +209,11 @@ impl Body {
 		self.motion_type == MotionType::Kinematic
 	}
 
-	/// Локальные bounds, перенесённые в мир. Без поворота bounds (AABB vs
-	/// повёрнутый OBB — TODO(phase2) через 8 углов: Jolt AABox::Transformed).
-	pub fn compute_world_bounds(&self, local_bounds: &AABox) -> AABox {
+	/// Локальные bounds, перенесённые в мир. Без поворота bounds (TODO(phase2)
+	/// через 8 углов: Jolt AABox::Transformed).
+	pub fn compute_world_bounds(&self) -> AABox {
 		// TODO(phase2): center of mass offset влияет на bounds.
-		local_bounds.translated(self.position)
+		self.local_bounds.translated(self.position)
 	}
 }
 
@@ -223,6 +226,7 @@ impl StableHash for Body {
 		self.object_layer.stable_hash(h);
 		self.position.stable_hash(h);
 		self.rotation.stable_hash(h);
+		self.world_bounds.stable_hash(h);
 		self.is_active.stable_hash(h);
 		match &self.motion {
 			Some(m) => {

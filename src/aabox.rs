@@ -1,5 +1,6 @@
 //! AABox — аналог Jolt AABox. Инвариант валидности: min <= max покомпонентно.
 
+use crate::hash::StableHash;
 use crate::prim::Fixed;
 use crate::vec3::Vec3;
 
@@ -66,6 +67,15 @@ impl AABox {
     }
 }
 
+impl StableHash for AABox {
+    /// Порядок зафиксирован: min.x/y/z, затем max.x/y/z.
+    #[inline]
+    fn stable_hash(&self, h: &mut u64) {
+        self.min.stable_hash(h);
+        self.max.stable_hash(h);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +92,21 @@ mod tests {
         assert!(!a.intersects(&c));
         assert!(!AABox::big_invalid().is_valid());
         assert!(AABox::zero().is_valid());
+    }
+
+    #[test]
+    fn stable_hash_order_min_then_max() {
+        use crate::hash::{FNV_OFFSET, fnv1a_bytes};
+        let b = AABox::new(
+            Vec3::new(Fixed::from_int(1), Fixed::from_int(2), Fixed::from_int(3)),
+            Vec3::new(Fixed::from_int(4), Fixed::from_int(5), Fixed::from_int(6)),
+        );
+        let mut expected = FNV_OFFSET;
+        for v in [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z] {
+            expected = fnv1a_bytes(expected, &v.raw().to_le_bytes());
+        }
+        let mut h = FNV_OFFSET;
+        b.stable_hash(&mut h);
+        assert_eq!(h, expected);
     }
 }

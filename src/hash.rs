@@ -77,8 +77,8 @@ impl<const F: u8> StableHash for Q32<F> {
     }
 }
 
-// StableHash для Vec3/Quat/Mat44/AABox — рядом с типами (порядок полей комментарием).
-// TODO(phase1): StableHash для BodyId/Body; TODO(phase2): для ContactManifold.
+// StableHash для Vec3/Quat/Mat44/AABox — рядом с типами, порядок полей зафиксирован.
+// BodyId/Body реализованы в body.rs. TODO(phase2): для ContactManifold.
 
 #[cfg(test)]
 mod tests {

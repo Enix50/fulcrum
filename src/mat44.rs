@@ -2,6 +2,7 @@
 //! Физике хватает аффинных преобразований; perspective divide не делаем.
 //! TODO(phase6): вернуться, если кастам понадобится проекция.
 
+use crate::hash::StableHash;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::vec3::Vec3;
@@ -85,6 +86,17 @@ impl Mat44 {
     }
 }
 
+impl StableHash for Mat44 {
+    /// Порядок зафиксирован: колонка 0..3, внутри неё строка 0..3.
+    fn stable_hash(&self, h: &mut u64) {
+        for col in self.cols.iter() {
+            for v in col.iter() {
+                v.stable_hash(h);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +111,23 @@ mod tests {
         let b = q.rotate_vec3(v);
         let d = (a - b).length().to_f64();
         assert!(d < 1e-3, "divergence {d}");
+    }
+
+    #[test]
+    fn stable_hash_iterates_columns_then_rows() {
+        use crate::hash::{FNV_OFFSET, fnv1a_bytes};
+        let m = Mat44::from_quat_translation(
+            Quat::identity(),
+            Vec3::new(Fixed::from_int(3), Fixed::from_int(4), Fixed::from_int(5)),
+        );
+        let mut expected = FNV_OFFSET;
+        for col in m.cols.iter() {
+            for v in col.iter() {
+                expected = fnv1a_bytes(expected, &v.raw().to_le_bytes());
+            }
+        }
+        let mut h = FNV_OFFSET;
+        m.stable_hash(&mut h);
+        assert_eq!(h, expected);
     }
 }

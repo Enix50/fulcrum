@@ -48,8 +48,6 @@ pub struct PhysicsSystem {
 	pub bodies: BodyManager,
 	pub broad_phase: BroadPhase,
 	pub settings: PhysicsSettings,
-	/// Локальные bounds тел (пока нет форм — TODO(phase2): shape хранит свои).
-	local_bounds: Vec<(BodyId, crate::aabox::AABox)>,
 	/// Накопленная часть реального времени, ещё не превращённая в тики: [0, FIXED_DT).
 	accumulator: Fixed,
 }
@@ -60,21 +58,16 @@ impl PhysicsSystem {
 			bodies: BodyManager::with_capacity(1024),
 			broad_phase: BroadPhase::new(),
 			settings: PhysicsSettings::default(),
-			local_bounds: Vec::new(),
 			accumulator: Fixed::ZERO,
 		}
 	}
 
 	pub fn create_body(&mut self, settings: &crate::body::BodyCreationSettings) -> BodyId {
-		let id = self.bodies.create_body(settings);
-		self.local_bounds.push((id, settings.bounds));
-		id
+		self.bodies.create_body(settings)
 	}
 
 	pub fn destroy_body(&mut self, id: BodyId) {
-		if self.bodies.destroy_body(id).is_some() {
-			self.local_bounds.retain(|(bid, _)| *bid != id);
-		}
+		self.bodies.destroy_body(id);
 	}
 
 	/// Один фиксированный тик. Время не принимается: шаг = `FIXED_DT`.
@@ -153,10 +146,9 @@ impl PhysicsSystem {
 			let omega = Quat::new(av.x, av.y, av.z, Fixed::ZERO);
 			let dq = omega.mul(body.rotation) * half_dt;
 			body.rotation = (body.rotation + dq).normalized();
-			// Bounds: локальные bounds + позиция (без поворота — TODO(phase2)).
-			if let Some((_, lb)) = self.local_bounds.iter().find(|(id, _)| *id == body.id) {
-				body.world_bounds = lb.translated(body.position);
-			}
+			// Bounds: локальные bounds тела + позиция (без поворота — TODO(phase2)).
+			let bounds = body.compute_world_bounds();
+			body.world_bounds = bounds;
 		}
 	}
 
