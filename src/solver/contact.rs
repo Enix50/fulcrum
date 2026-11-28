@@ -58,7 +58,7 @@ struct GeneralCachedPoint {
 	cache: ContactCache,
 }
 
-/// Общий кэш для пар с ConvexHull/Capsule: `(raw a, raw b)` → точки.
+/// Общий кэш для пар с ConvexHull/Capsule/StaticCompound: `(raw a, raw b)` → точки.
 type GeneralCache = BTreeMap<(u32, u32), Vec<GeneralCachedPoint>>;
 
 const PRESERVE_DIST_SQ: Fixed = Fixed::from_f64(0.0001); // (1 см)²
@@ -68,7 +68,7 @@ const GENERAL_CACHE_MAGIC: u32 = 0x4643_4C31; // "FCL1"
 
 /// Глубокое перекрытие (спавн тел в одной точке) не должно уходить в скорость:
 /// баумгарт давал до 4 м/с и «выстреливал» тела, добавляя ~4 Дж кинетики.
-/// Политика включается только для общих форм (hull/capsule), чтобы не сдвинуть
+/// Политика включается только для hull/capsule (не для compound), чтобы не сдвинуть
 /// golden-хеши старых сцен на box/sphere; глубокую часть разбирает NGS.
 const DEEP_OVERLAP: Fixed = Fixed::from_f64(0.05);
 const DEEP_BIAS_CAP: Fixed = Fixed::from_f64(0.5);
@@ -229,7 +229,14 @@ fn build(
 		let general = |body: &Body| matches!(
 			body.shape.map(|s| s.shape_type()),
 			Some(ShapeType::ConvexHull | ShapeType::Capsule));
+		// У compound несколько детей дают несколько многообразий одной пары
+		// тел; индекс точки в них не совпадает. Локальные координаты едут с
+		// родителем, поэтому по ним импульсы разных детей не склеиваются.
+		let positional = |body: &Body| matches!(
+			body.shape.map(|s| s.shape_type()),
+			Some(ShapeType::ConvexHull | ShapeType::Capsule | ShapeType::StaticCompound));
 		let deep_policy = general(ba) || general(bb);
+		let use_identity = positional(ba) || positional(bb);
 		let pair = (m.a.raw(), m.b.raw());
 		let n = m.normal.normalized();
 		let tangents = tangent_basis(n);
@@ -237,7 +244,7 @@ fn build(
 		let (imb, iib) = inertia_of(bb);
 		for (index, p) in m.points.iter().enumerate() {
 			let key = ContactKey { a: pair.0, b: pair.1, index: index as u16 };
-			let identity = if deep_policy {
+			let identity = if use_identity {
 				Some(ContactIdentity {
 					local_a: local_point(ba, p.position),
 					local_b: local_point(bb, p.position),
@@ -706,6 +713,8 @@ mod tests {
 		let manifold = ContactManifold {
 			a,
 			b,
+			sub_a: crate::shapes::SubShapeId::EMPTY,
+			sub_b: crate::shapes::SubShapeId::EMPTY,
 			normal: Vec3::axis_y(),
 			points: vec![
 				ContactPoint::new(near, Fixed::from_f64(0.01)),

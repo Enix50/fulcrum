@@ -26,7 +26,14 @@ pub fn capsule_plane_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
         return None;
     }
     points.sort_by_key(|p| (p.position.x.raw(), p.position.y.raw(), p.position.z.raw()));
-    Some(ContactManifold { a: a.id, b: b.id, normal: -n, points })
+    Some(ContactManifold {
+        a: a.id,
+        b: b.id,
+        normal: -n,
+        sub_a: crate::shapes::SubShapeId::EMPTY,
+        sub_b: crate::shapes::SubShapeId::EMPTY,
+        points,
+    })
 }
 
 #[cfg(test)]

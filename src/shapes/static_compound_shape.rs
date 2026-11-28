@@ -86,6 +86,21 @@ impl CompoundChild {
     pub fn new(shape: Shape, translation: Vec3, rotation: Quat) -> Self {
         Self { shape, translation, rotation, id: SubShapeId::EMPTY }
     }
+
+    /// AABB ребёнка в локальных координатах родителя.
+    pub fn local_bounds(&self) -> AABox {
+        transform_bounds(self.shape.local_bounds(), self.translation, self.rotation)
+    }
+
+    /// COM ребёнка в мире: сначала локальный поворот, затем родительский.
+    pub fn world_position(&self, position: Vec3, rotation: Quat) -> Vec3 {
+        position + rotation.rotate_vec3(self.translation)
+    }
+
+    /// Мировая ориентация ребёнка: `q_parent * q_child`.
+    pub fn world_rotation(&self, rotation: Quat) -> Quat {
+        rotation.mul(self.rotation)
+    }
 }
 
 impl StableHash for CompoundChild {
@@ -176,11 +191,7 @@ impl StaticCompoundStore {
         for (index, child) in children.iter().enumerate() {
             let mut stored = *child;
             stored.id = SubShapeId::from_index(index, children.len());
-            let bounds = transform_bounds(
-                stored.shape.local_bounds(),
-                stored.translation,
-                stored.rotation,
-            );
+            let bounds = stored.local_bounds();
             local_bounds.expand_to_include_point(bounds.min);
             local_bounds.expand_to_include_point(bounds.max);
             self.children.push(stored);

@@ -4,6 +4,7 @@
 use crate::body::BodyId;
 use crate::hash::StableHash;
 use crate::prim::Fixed;
+use crate::shapes::SubShapeId;
 use crate::vec3::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +29,10 @@ pub struct ContactManifold {
     pub a: BodyId,
     pub b: BodyId,
     pub normal: Vec3,
+    /// Идентификаторы под-форм внутри составных форм. Для обычных пар EMPTY.
+    /// При swap меняются местами вместе с `a`/`b`.
+    pub sub_a: SubShapeId,
+    pub sub_b: SubShapeId,
     pub points: Vec<ContactPoint>,
 }
 
@@ -47,6 +52,8 @@ impl StableHash for ContactManifold {
         self.a.stable_hash(h);
         self.b.stable_hash(h);
         self.normal.stable_hash(h);
+        self.sub_a.stable_hash(h);
+        self.sub_b.stable_hash(h);
         (self.points.len() as u64).stable_hash(h);
         for p in &self.points {
             p.stable_hash(h);

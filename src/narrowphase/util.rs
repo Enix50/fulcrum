@@ -36,5 +36,12 @@ pub fn plane_shape(body: &Body) -> Option<PlaneShape> {
 /// Импульсы в точках не переносятся — ключ кэша привязан к упорядоченной паре.
 #[inline]
 pub fn flip_manifold(m: ContactManifold) -> ContactManifold {
-    ContactManifold { a: m.b, b: m.a, normal: -m.normal, points: m.points }
+    ContactManifold {
+        a: m.b,
+        b: m.a,
+        normal: -m.normal,
+        sub_a: m.sub_b,
+        sub_b: m.sub_a,
+        points: m.points,
+    }
 }

@@ -3,7 +3,7 @@
 //! регистрируются явно, симметрию даёт swap-обёртка. Аналитические пары —
 //! fast-path; ConvexHull и будущие выпуклые формы идут через GJK/EPA.
 
-use crate::body::Body;
+use crate::body::{Body, MotionType};
 use crate::narrowphase::box_box::box_box_manifold;
 use crate::narrowphase::box_plane::box_plane_manifold;
 use crate::narrowphase::capsule_box::capsule_box_manifold;
@@ -18,7 +18,7 @@ use crate::narrowphase::sphere_box::sphere_box_manifold;
 use crate::narrowphase::sphere_plane::sphere_plane_manifold;
 use crate::narrowphase::sphere_sphere::sphere_sphere_manifold;
 use crate::narrowphase::util::flip_manifold;
-use crate::shapes::ShapeType;
+use crate::shapes::{CompoundChild, Shape, ShapeType, StaticCompoundStore, SubShapeId};
 
 pub type CollideFn = fn(&Body, &Body) -> Option<ContactManifold>;
 
@@ -54,6 +54,26 @@ fn sphere_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
 fn box_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
     capsule_box_manifold(b, a).map(flip_manifold)
 }
+/// Временное тело для ребёнка compound. `id` и `object_layer` берутся от
+/// родителя: солвер ищет тела по `m.a`/`m.b`, а под-форма — это часть того же
+/// тела, а не самостоятельный объект. В `motion` геометрия не нуждается.
+fn child_body(parent: &Body, child: &CompoundChild) -> Body {
+    let position = child.world_position(parent.position, parent.rotation);
+    let rotation = child.world_rotation(parent.rotation);
+    Body {
+        id: parent.id,
+        motion_type: MotionType::Static,
+        object_layer: parent.object_layer,
+        shape: Some(child.shape),
+        position,
+        rotation,
+        local_bounds: child.shape.local_bounds(),
+        world_bounds: child.shape.world_bounds(position, rotation),
+        motion: None,
+        is_active: false,
+    }
+}
+
 fn plane_convex_hull(a: &Body, b: &Body) -> Option<ContactManifold> {
     convex_hull_plane_manifold(b, a).map(flip_manifold)
 }
@@ -64,12 +84,12 @@ fn sphere_convex_hull(a: &Body, b: &Body) -> Option<ContactManifold> {
 /// Таблица collide_fn[A][B]. `None` в ячейке означает «пара не зарегистрирована» —
 /// так обрабатывается только plane-plane (обе статичные формы).
 pub struct CollisionDispatch {
-    table: [[Option<CollideFn>; 5]; 5],
+    table: [[Option<CollideFn>; 6]; 6],
 }
 
 impl CollisionDispatch {
     pub fn new() -> Self {
-        let mut out = Self { table: [[None; 5]; 5] };
+        let mut out = Self { table: [[None; 6]; 6] };
         out.register(ShapeType::Box, ShapeType::Box, box_box_manifold);
         out.register(ShapeType::Sphere, ShapeType::Sphere, sphere_sphere_manifold);
         out.register(ShapeType::Plane, ShapeType::Plane, no_contact);
@@ -103,6 +123,10 @@ impl CollisionDispatch {
     }
 
     pub fn register(&mut self, a: ShapeType, b: ShapeType, f: CollideFn) {
+        debug_assert!(
+            !matches!(a, ShapeType::StaticCompound) && !matches!(b, ShapeType::StaticCompound),
+            "compound раскрывается в collide_all, а не в таблице пар"
+        );
         self.table[idx(a)][idx(b)] = Some(f);
     }
 
@@ -122,6 +146,74 @@ impl CollisionDispatch {
         let ta = a.shape.map_or(ShapeType::Box, |s| s.shape_type());
         let tb = b.shape.map_or(ShapeType::Box, |s| s.shape_type());
         (self.get(ta, tb)?)(a, b)
+    }
+
+    /// Все многообразия пары. Для compound раскрывает детей в порядке store
+    /// и вызывает тот же dispatch, что и для одиночных форм: swap-обёртки
+    /// сами правильно расставляют ids, нормаль и точку. `sub_a`/`sub_b`
+    /// добавляются уже после вызова, чтобы не подменять геометрию вручную.
+    pub fn collide_all(
+        &self,
+        store: &StaticCompoundStore,
+        a: &Body,
+        b: &Body,
+    ) -> Vec<ContactManifold> {
+        let ta = a.shape.map_or(ShapeType::Box, |s| s.shape_type());
+        let tb = b.shape.map_or(ShapeType::Box, |s| s.shape_type());
+
+        match (ta, tb) {
+            (ShapeType::StaticCompound, ShapeType::StaticCompound) => {
+                let (Some(Shape::StaticCompound(ha)), Some(Shape::StaticCompound(hb))) =
+                    (a.shape, b.shape)
+                else {
+                    return Vec::new();
+                };
+                let mut out = Vec::new();
+                for ca in store.children_of(ha) {
+                    let child_a = child_body(a, ca);
+                    for cb in store.children_of(hb) {
+                        let child_b = child_body(b, cb);
+                        if let Some(mut m) = self.collide(&child_a, &child_b) {
+                            m.sub_a = ca.id;
+                            m.sub_b = cb.id;
+                            out.push(m);
+                        }
+                    }
+                }
+                out
+            }
+            (ShapeType::StaticCompound, _) => {
+                let Some(Shape::StaticCompound(h)) = a.shape else {
+                    return Vec::new();
+                };
+                let mut out = Vec::new();
+                for child in store.children_of(h) {
+                    let child_a = child_body(a, child);
+                    if let Some(mut m) = self.collide(&child_a, b) {
+                        m.sub_a = child.id;
+                        m.sub_b = SubShapeId::EMPTY;
+                        out.push(m);
+                    }
+                }
+                out
+            }
+            (_, ShapeType::StaticCompound) => {
+                let Some(Shape::StaticCompound(h)) = b.shape else {
+                    return Vec::new();
+                };
+                let mut out = Vec::new();
+                for child in store.children_of(h) {
+                    let child_b = child_body(b, child);
+                    if let Some(mut m) = self.collide(a, &child_b) {
+                        m.sub_a = SubShapeId::EMPTY;
+                        m.sub_b = child.id;
+                        out.push(m);
+                    }
+                }
+                out
+            }
+            _ => self.collide(a, b).into_iter().collect(),
+        }
     }
 }
 

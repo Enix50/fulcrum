@@ -510,6 +510,8 @@ pub fn convex_convex_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     Some(ContactManifold {
         a: a.id,
         b: b.id,
+        sub_a: crate::shapes::SubShapeId::EMPTY,
+        sub_b: crate::shapes::SubShapeId::EMPTY,
         normal: n,
         points,
     })

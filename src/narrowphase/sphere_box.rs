@@ -57,6 +57,8 @@ pub fn sphere_box_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     Some(ContactManifold {
         a: a.id,
         b: b.id,
+        sub_a: crate::shapes::SubShapeId::EMPTY,
+        sub_b: crate::shapes::SubShapeId::EMPTY,
         normal: b.rotation.rotate_vec3(normal_local),
         points: vec![ContactPoint::new(
             b.position + b.rotation.rotate_vec3(point_local),

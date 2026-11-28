@@ -301,5 +301,12 @@ pub fn box_box_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
         normal = -normal;
     }
     let points = make_contacts(&ob_a, &ob_b, &candidate, normal);
-    Some(ContactManifold { a: a.id, b: b.id, normal, points })
+    Some(ContactManifold {
+        a: a.id,
+        b: b.id,
+        normal,
+        sub_a: crate::shapes::SubShapeId::EMPTY,
+        sub_b: crate::shapes::SubShapeId::EMPTY,
+        points,
+    })
 }

@@ -237,9 +237,7 @@ impl PhysicsSystem {
 			if !a.is_dynamic() && !b.is_dynamic() {
 				continue;
 			}
-			if let Some(m) = self.dispatch.collide(a, b) {
-				out.push(m);
-			}
+			out.extend(self.dispatch.collide_all(&self.compounds, a, b));
 		}
 		out
 	}
