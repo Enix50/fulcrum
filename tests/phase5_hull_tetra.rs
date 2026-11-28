@@ -4,7 +4,7 @@
 
 use fulcrum::{
 	Body, BodyCreationSettings, BodyId, ClosestHitCollector, ConvexHullShape, MotionType,
-	PhysicsSystem, PlaneShape, Quat, Ray, Shape, SphereShape, Vec3,
+	PhysicsSystem, PlaneShape, Quat, Ray, Shape, SphereShape, StaticCompoundStore, Vec3,
 };
 use fulcrum::convex_convex_manifold;
 use fulcrum::Fixed;
@@ -51,7 +51,14 @@ fn tetra_support_matches_vertices() {
 fn tetra_ray_hits_a_sloped_face() {
 	let mut collector = ClosestHitCollector::default();
 	let ray = Ray::new(Vec3::new(Fixed::ZERO, Fixed::from_int(5), Fixed::ZERO), -Vec3::axis_y(), Fixed::from_int(10));
-	Shape::ConvexHull(tetra()).cast_ray(BodyId::INVALID, Vec3::zero(), Quat::identity(), ray, &mut collector);
+	Shape::ConvexHull(tetra()).cast_ray(
+		&StaticCompoundStore::new(),
+		BodyId::INVALID,
+		Vec3::zero(),
+		Quat::identity(),
+		ray,
+		&mut collector,
+	);
 	let hit = collector.hit.expect("луч сверху должен попасть в грань тетраэдра");
 	assert!(hit.distance > Fixed::ZERO && hit.distance < Fixed::from_int(5));
 	assert!(hit.normal.y > Fixed::ZERO, "нормаль верхней грани смотрит вверх");

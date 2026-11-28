@@ -2,12 +2,15 @@
 //! Направление луча должно быть единичным (проверяется в debug); `distance`
 //! измеряется в метрах, а не в доле вектора направления, как в Jolt f32 API.
 
+use crate::aabox::AABox;
 use crate::body::BodyId;
 use crate::hash::StableHash;
 use crate::physics_system::PhysicsSystem;
 use crate::prim::Fixed;
 use crate::quat::Quat;
-use crate::shapes::{CapsuleShape, ConvexHullShape, Shape};
+use crate::shapes::{
+    CapsuleShape, ConvexHullShape, Shape, StaticCompoundShape, StaticCompoundStore, SubShapeId,
+};
 use crate::vec3::Vec3;
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -36,6 +39,8 @@ pub struct RayCastHit {
     pub point: Vec3,
     /// Наружу формы, навстречу лучу.
     pub normal: Vec3,
+    /// Под-форма составной формы; `EMPTY` для обычных тел.
+    pub sub_shape_id: SubShapeId,
 }
 
 impl StableHash for RayCastHit {
@@ -44,6 +49,7 @@ impl StableHash for RayCastHit {
         self.distance.stable_hash(h);
         self.point.stable_hash(h);
         self.normal.stable_hash(h);
+        self.sub_shape_id.stable_hash(h);
     }
 }
 
@@ -95,11 +101,12 @@ impl Shape {
     /// Вернуть `false`, когда collector решил остановить обход.
     pub fn cast_ray(
         &self,
+        store: &StaticCompoundStore,
         body: BodyId,
         position: Vec3,
         rotation: Quat,
         ray: Ray,
-        collector: &mut impl RayCastCollector,
+        collector: &mut dyn RayCastCollector,
     ) -> bool {
         match self {
             Shape::Box(s) => cast_box(s.half_extents, body, position, rotation, ray, collector),
@@ -107,8 +114,9 @@ impl Shape {
             Shape::Plane(s) => cast_plane(*s, body, position, rotation, ray, collector),
             Shape::Capsule(s) => cast_capsule(*s, body, position, rotation, ray, collector),
             Shape::ConvexHull(s) => cast_convex_hull(*s, body, position, rotation, ray, collector),
-            // Compound раскрывается только из PhysicsSystem, где есть store.
-            Shape::StaticCompound(_) => false,
+            Shape::StaticCompound(s) => {
+                cast_static_compound(store, *s, body, position, rotation, ray, collector)
+            }
         }
     }
 }
@@ -119,7 +127,7 @@ fn cast_box(
     position: Vec3,
     rotation: Quat,
     ray: Ray,
-    collector: &mut impl RayCastCollector,
+    collector: &mut dyn RayCastCollector,
 ) -> bool {
     let inv = rotation.conjugate();
     let local_origin = inv.rotate_vec3(ray.origin - position);
@@ -161,6 +169,7 @@ fn cast_box(
     collector.add_hit(RayCastHit {
         body,
         distance: enter,
+        sub_shape_id: SubShapeId::EMPTY,
         point: ray.origin + ray.direction * enter,
         normal: rotation.rotate_vec3(normal_local),
     })
@@ -171,7 +180,7 @@ fn cast_sphere(
     body: BodyId,
     position: Vec3,
     ray: Ray,
-    collector: &mut impl RayCastCollector,
+    collector: &mut dyn RayCastCollector,
 ) -> bool {
     let oc = ray.origin - position;
     let b = oc.dot(ray.direction);
@@ -190,7 +199,13 @@ fn cast_sphere(
     }
     let point = ray.origin + ray.direction * t;
     let normal = if radius > Fixed::ZERO { (point - position) / radius } else { -ray.direction };
-    collector.add_hit(RayCastHit { body, distance: t, point, normal })
+    collector.add_hit(RayCastHit {
+        body,
+        distance: t,
+        point,
+        normal,
+        sub_shape_id: SubShapeId::EMPTY,
+    })
 }
 
 fn cast_plane(
@@ -199,7 +214,7 @@ fn cast_plane(
     position: Vec3,
     rotation: Quat,
     ray: Ray,
-    collector: &mut impl RayCastCollector,
+    collector: &mut dyn RayCastCollector,
 ) -> bool {
     let (n, c) = plane.world_plane(position, rotation);
     let den = n.dot(ray.direction);
@@ -217,6 +232,7 @@ fn cast_plane(
         distance: t,
         point: ray.origin + ray.direction * t,
         normal,
+        sub_shape_id: SubShapeId::EMPTY,
     })
 }
 
@@ -228,7 +244,7 @@ fn cast_capsule(
     position: Vec3,
     rotation: Quat,
     ray: Ray,
-    collector: &mut impl RayCastCollector,
+    collector: &mut dyn RayCastCollector,
 ) -> bool {
     let r = capsule.radius;
     if r <= Fixed::ZERO {
@@ -286,6 +302,7 @@ fn cast_capsule(
         distance: t,
         point: ray.origin + ray.direction * t,
         normal: rotation.rotate_vec3(best_normal),
+        sub_shape_id: SubShapeId::EMPTY,
     })
 }
 
@@ -298,7 +315,7 @@ fn cast_convex_hull(
     position: Vec3,
     rotation: Quat,
     ray: Ray,
-    collector: &mut impl RayCastCollector,
+    collector: &mut dyn RayCastCollector,
 ) -> bool {
     const DET_EPS: Fixed = Fixed::from_raw(4);
     let inv = rotation.conjugate();
@@ -345,7 +362,95 @@ fn cast_convex_hull(
         distance: t,
         point: ray.origin + ray.direction * t,
         normal: rotation.rotate_vec3(best_normal),
+        sub_shape_id: SubShapeId::EMPTY,
     })
+}
+
+/// `RayCastCollector`, который подставляет ID ребёнка в hit родителя.
+struct SubShapeRayCollector<'a> {
+    inner: &'a mut dyn RayCastCollector,
+    id: SubShapeId,
+}
+
+impl RayCastCollector for SubShapeRayCollector<'_> {
+    fn add_hit(&mut self, mut hit: RayCastHit) -> bool {
+        hit.sub_shape_id = self.id;
+        self.inner.add_hit(hit)
+    }
+}
+
+/// Вход луча в локальный AABB ребёнка. Jolt сортирует кандидатов по этой
+/// величине, чтобы `AnyHit` получал ближайший child, а не первый в store.
+fn ray_aabb_entry(ray: Ray, bounds: AABox) -> Option<Fixed> {
+    let mut enter = Fixed::ZERO;
+    let mut exit = ray.max_distance;
+    for axis in 0..3 {
+        let o = ray.origin.get(axis);
+        let d = ray.direction.get(axis);
+        let lo = bounds.min.get(axis);
+        let hi = bounds.max.get(axis);
+        if d.abs() <= Fixed::EPSILON {
+            if o < lo || o > hi {
+                return None;
+            }
+            continue;
+        }
+        let mut t1 = (lo - o) / d;
+        let mut t2 = (hi - o) / d;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        enter = enter.max(t1);
+        exit = exit.min(t2);
+        if enter > exit {
+            return None;
+        }
+    }
+    Some(enter)
+}
+
+/// Compound не хранит детей внутри `Shape`: обход идёт по store в детермини-
+/// рованном порядке. Внутренний луч переводится только для отсечения по AABB;
+/// сам cast ребёнка идёт в мировых координатах через его transform.
+fn cast_static_compound(
+    store: &StaticCompoundStore,
+    compound: StaticCompoundShape,
+    body: BodyId,
+    position: Vec3,
+    rotation: Quat,
+    ray: Ray,
+    collector: &mut dyn RayCastCollector,
+) -> bool {
+    let inv = rotation.conjugate();
+    let local_ray = Ray::new(
+        inv.rotate_vec3(ray.origin - position),
+        inv.rotate_vec3(ray.direction),
+        ray.max_distance,
+    );
+    let children = store.children_of(compound);
+    let mut candidates = Vec::new();
+    for (index, child) in children.iter().enumerate() {
+        if let Some(entry) = ray_aabb_entry(local_ray, child.local_bounds()) {
+            candidates.push((entry, child.id.raw(), index));
+        }
+    }
+    candidates.sort_unstable();
+
+    for (_, _, index) in candidates {
+        let child = &children[index];
+        let mut adapter = SubShapeRayCollector { inner: collector, id: child.id };
+        if !child.shape.cast_ray(
+            store,
+            body,
+            child.world_position(position, rotation),
+            child.world_rotation(rotation),
+            ray,
+            &mut adapter,
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 impl PhysicsSystem {
@@ -353,7 +458,7 @@ impl PhysicsSystem {
     pub fn cast_ray(&self, ray: Ray, collector: &mut impl RayCastCollector) -> bool {
         for body in self.bodies.iter() {
             let Some(shape) = body.shape else { continue };
-            if !shape.cast_ray(body.id, body.position, body.rotation, ray, collector) {
+            if !shape.cast_ray(&self.compounds, body.id, body.position, body.rotation, ray, collector) {
                 return false;
             }
         }
@@ -386,7 +491,7 @@ mod tests {
             Fixed::from_int(10),
         );
         assert!(Shape::Box(s).shape_type() == ShapeType::Box);
-        Shape::Box(s).cast_ray(BodyId::INVALID, Vec3::zero(), Quat::identity(), r, &mut c);
+        Shape::Box(s).cast_ray(&StaticCompoundStore::new(), BodyId::INVALID, Vec3::zero(), Quat::identity(), r, &mut c);
         let hit = c.hit.unwrap();
         assert_eq!(hit.distance, Fixed::from_int(4));
         assert_eq!(hit.point, Vec3::new(Fixed::ZERO, Fixed::ZERO, Fixed::ONE));
@@ -402,7 +507,7 @@ mod tests {
             -Vec3::axis_z(),
             Fixed::from_int(10),
         );
-        Shape::Sphere(sphere).cast_ray(BodyId::INVALID, Vec3::zero(), Quat::identity(), r, &mut c);
+        Shape::Sphere(sphere).cast_ray(&StaticCompoundStore::new(), BodyId::INVALID, Vec3::zero(), Quat::identity(), r, &mut c);
         let h = c.hit.unwrap();
         assert_eq!(h.distance, Fixed::from_int(4));
         assert_eq!(h.normal, Vec3::axis_z());
@@ -410,7 +515,7 @@ mod tests {
         let mut any = AnyHitCollector::default();
         let ground = PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100));
         let down = Ray::new(Vec3::new(Fixed::ZERO, Fixed::from_int(3), Fixed::ZERO), -Vec3::axis_y(), Fixed::from_int(10));
-        Shape::Plane(ground).cast_ray(BodyId::INVALID, Vec3::zero(), Quat::identity(), down, &mut any);
+        Shape::Plane(ground).cast_ray(&StaticCompoundStore::new(), BodyId::INVALID, Vec3::zero(), Quat::identity(), down, &mut any);
         let h = any.hit.unwrap();
         assert_eq!(h.distance, Fixed::from_int(3));
         assert_eq!(h.normal, Vec3::axis_y());
@@ -425,6 +530,7 @@ mod tests {
             Fixed::from_int(10),
         );
         Shape::ConvexHull(cube_hull()).cast_ray(
+            &StaticCompoundStore::new(),
             BodyId::INVALID,
             Vec3::zero(),
             Quat::identity(),
