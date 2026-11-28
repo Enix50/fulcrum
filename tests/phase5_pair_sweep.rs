@@ -44,6 +44,9 @@ fn shape(t: ShapeType) -> Shape {
 		ShapeType::Capsule => CapsuleShape::new(Fixed::HALF, Fixed::HALF).into(),
 		ShapeType::ConvexHull => hull().into(),
 		ShapeType::StaticCompound => panic!("sweepOldTypes: compound не входит в старые 15 пар"),
+		ShapeType::Mesh | ShapeType::HeightField | ShapeType::Triangle => {
+			panic!("sweepOldTypes: новые статические формы не входят в старые 15 пар")
+		}
 	}
 }
 

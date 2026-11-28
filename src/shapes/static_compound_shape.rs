@@ -25,7 +25,10 @@ use super::{BoxShape, Shape, ShapeType};
 pub const MAX_COMPOUND_CHILDREN: usize = 16;
 
 /// Путь к под-форме внутри составной формы. Jolt использует `u32` с битовым
-/// путём от корня; `EMPTY` (`u32::MAX`) означает «нет под-формы».
+/// путём от корня; `EMPTY` (`u32::MAX`) означает «нет под-формы». Мы сохраняем
+/// те же младшие биты пути, но не заполняем старшие единицами: незаписанные
+/// биты равны нулю, поэтому пустой путь — валидный ID `0`, а не `EMPTY`.
+/// Побитовая совместимость с Jolt для сырого значения не требуется.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubShapeId(u32);
 
@@ -56,6 +59,20 @@ impl SubShapeId {
 
     #[inline]
     pub const fn is_empty(self) -> bool { self.0 == Self::EMPTY.0 }
+
+    /// Jolt `SubShapeIDCreator::PushID`:(parent-биты уже заняты `parent_bits`,
+    /// локальный ID записывается выше них. `EMPTY` означает «нет под-формы»
+    /// и в путь не входит, поэтому на младших битах будет ноль.
+    #[inline]
+    pub const fn with_parent(parent: Self, parent_bits: u32, local: Self) -> Self {
+        let parent_raw = if parent.is_empty() { 0 } else { parent.0 };
+        let local_raw = if local.is_empty() { 0 } else { local.0 };
+        if parent_bits >= 32 {
+            Self(parent_raw)
+        } else {
+            Self(parent_raw | (local_raw << parent_bits))
+        }
+    }
 }
 
 impl Default for SubShapeId {

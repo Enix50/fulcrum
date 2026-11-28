@@ -10,8 +10,8 @@ use crate::quat::Quat;
 use crate::vec3::Vec3;
 
 use super::{
-    BoxShape, CapsuleShape, ConvexHullShape, ConvexShape, PlaneShape, SphereShape,
-    StaticCompoundShape,
+    BoxShape, CapsuleShape, ConvexHullShape, ConvexShape, HeightFieldShape, MeshShape, PlaneShape,
+    SphereShape, StaticCompoundShape, TriangleShape,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +23,11 @@ pub enum ShapeType {
     Capsule = 3,
     ConvexHull = 4,
     StaticCompound = 5,
+    // Новые типы только в конец: дискриминант участвует в StableHash.
+    Mesh = 6,
+    HeightField = 7,
+    /// Внутренний тип для triangles mesh/heightfield в узкой фазе.
+    Triangle = 8,
 }
 
 impl StableHash for ShapeType {
@@ -40,6 +45,10 @@ pub enum Shape {
     Capsule(CapsuleShape),
     ConvexHull(ConvexHullShape),
     StaticCompound(StaticCompoundShape),
+    Mesh(MeshShape),
+    HeightField(HeightFieldShape),
+    /// Внутренняя triangle-форма: только временные тела в узкой фазе.
+    Triangle(TriangleShape),
 }
 
 impl Shape {
@@ -52,6 +61,9 @@ impl Shape {
             Shape::Capsule(_) => ShapeType::Capsule,
             Shape::ConvexHull(_) => ShapeType::ConvexHull,
             Shape::StaticCompound(_) => ShapeType::StaticCompound,
+            Shape::Mesh(_) => ShapeType::Mesh,
+            Shape::HeightField(_) => ShapeType::HeightField,
+            Shape::Triangle(_) => ShapeType::Triangle,
         }
     }
 
@@ -64,6 +76,9 @@ impl Shape {
             Shape::Capsule(s) => s.local_bounds(),
             Shape::ConvexHull(s) => s.local_bounds(),
             Shape::StaticCompound(s) => s.local_bounds(),
+            Shape::Mesh(s) => s.local_bounds(),
+            Shape::HeightField(s) => s.local_bounds(),
+            Shape::Triangle(s) => s.local_bounds(),
         }
     }
 
@@ -76,6 +91,9 @@ impl Shape {
             Shape::Capsule(s) => s.world_bounds(position, rotation),
             Shape::ConvexHull(s) => s.world_bounds(position, rotation),
             Shape::StaticCompound(s) => s.world_bounds(position, rotation),
+            Shape::Mesh(s) => s.world_bounds(position, rotation),
+            Shape::HeightField(s) => s.world_bounds(position, rotation),
+            Shape::Triangle(s) => s.world_bounds(position, rotation),
         }
     }
 
@@ -88,6 +106,9 @@ impl Shape {
             Shape::Capsule(s) => s.inverse_inertia(mass),
             Shape::ConvexHull(s) => s.inverse_inertia(mass),
             Shape::StaticCompound(s) => s.inverse_inertia(mass),
+            Shape::Mesh(s) => s.inverse_inertia(mass),
+            Shape::HeightField(s) => s.inverse_inertia(mass),
+            Shape::Triangle(_) => Vec3::zero(),
         }
     }
 
@@ -100,7 +121,8 @@ impl Shape {
             Shape::Sphere(s) => Some(s.support(dir)),
             Shape::Capsule(s) => Some(s.support(dir)),
             Shape::ConvexHull(s) => Some(s.support(dir)),
-            Shape::Plane(_) | Shape::StaticCompound(_) => None,
+            Shape::Triangle(s) => Some(s.support(dir)),
+            Shape::Plane(_) | Shape::StaticCompound(_) | Shape::Mesh(_) | Shape::HeightField(_) => None,
         }
     }
 }
@@ -123,6 +145,15 @@ impl From<ConvexHullShape> for Shape {
 impl From<StaticCompoundShape> for Shape {
     fn from(s: StaticCompoundShape) -> Self { Shape::StaticCompound(s) }
 }
+impl From<MeshShape> for Shape {
+    fn from(s: MeshShape) -> Self { Shape::Mesh(s) }
+}
+impl From<HeightFieldShape> for Shape {
+    fn from(s: HeightFieldShape) -> Self { Shape::HeightField(s) }
+}
+impl From<TriangleShape> for Shape {
+    fn from(s: TriangleShape) -> Self { Shape::Triangle(s) }
+}
 
 impl StableHash for Shape {
     #[inline]
@@ -135,6 +166,9 @@ impl StableHash for Shape {
             Shape::Capsule(s) => s.stable_hash(h),
             Shape::ConvexHull(s) => s.stable_hash(h),
             Shape::StaticCompound(s) => s.stable_hash(h),
+            Shape::Mesh(s) => s.stable_hash(h),
+            Shape::HeightField(s) => s.stable_hash(h),
+            Shape::Triangle(s) => s.stable_hash(h),
         }
     }
 }
@@ -151,5 +185,8 @@ mod tests {
         assert_eq!(ShapeType::Capsule as u64, 3);
         assert_eq!(ShapeType::ConvexHull as u64, 4);
         assert_eq!(ShapeType::StaticCompound as u64, 5);
+        assert_eq!(ShapeType::Mesh as u64, 6);
+        assert_eq!(ShapeType::HeightField as u64, 7);
+        assert_eq!(ShapeType::Triangle as u64, 8);
     }
 }

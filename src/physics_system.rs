@@ -25,7 +25,10 @@ use crate::narrowphase::manifold::ContactManifold;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
-use crate::shapes::{CompoundChild, StaticCompoundShape, StaticCompoundStore};
+use crate::shapes::{
+	CompoundChild, HeightFieldShape, HeightFieldStore, MeshShape, MeshStore, MeshTriangle,
+	ShapeStores, StaticCompoundShape, StaticCompoundStore,
+};
 use crate::solver::{ContactConstraintManager, ContactSettings, Islands};
 use crate::vec3::Vec3;
 use crate::{FIXED_DT, FIXED_DT_RAW, MAX_CATCHUP_TICKS};
@@ -73,6 +76,10 @@ pub struct PhysicsSystem {
 	/// Дети статических compound-форм. Статическая конфигурация сцены: не
 	/// входит в `state_hash` и не сериализуется в `SaveState`.
 	pub compounds: StaticCompoundStore,
+	/// append-only store'ы mesh/heightfield: тоже статическая конфигурация,
+	/// поэтому FORM-handle в `Shape` остаётся `Copy`, а хеши не меняются.
+	pub meshes: MeshStore,
+	pub height_fields: HeightFieldStore,
 	/// Накопленная часть реального времени, ещё не превращённая в тики: [0, FIXED_DT).
 	accumulator: Fixed,
 }
@@ -89,6 +96,8 @@ impl PhysicsSystem {
 			settings: PhysicsSettings::default(),
 			contacts: ContactConstraintManager::new(),
 			compounds: StaticCompoundStore::new(),
+			meshes: MeshStore::new(),
+			height_fields: HeightFieldStore::new(),
 			accumulator: Fixed::ZERO,
 		}
 	}
@@ -101,6 +110,24 @@ impl PhysicsSystem {
 	/// Порядок детей фиксирует `SubShapeID` и порядок будущего обхода.
 	pub fn create_static_compound(&mut self, children: &[CompoundChild]) -> StaticCompoundShape {
 		self.compounds.add(children)
+	}
+
+	/// Добавить triangles в store и вернуть `Copy`-хендл mesh-формы.
+	/// Порядок triangles фиксирует их `SubShapeID`.
+	pub fn create_mesh(&mut self, triangles: &[MeshTriangle]) -> MeshShape {
+		self.meshes.add(triangles)
+	}
+
+	/// Добавить сетку высот в store и вернуть `Copy`-хендл формы.
+	pub fn create_height_field(
+		&mut self,
+		nx: u32,
+		nz: u32,
+		heights: &[Fixed],
+		origin: Vec3,
+		step: Vec3,
+	) -> HeightFieldShape {
+		self.height_fields.add(nx, nz, heights, origin, step)
 	}
 
 	/// Заменить фильтр пар object layer. Предикат должен быть симметричным;
@@ -290,7 +317,8 @@ impl PhysicsSystem {
 			if !a.is_dynamic() && !b.is_dynamic() {
 				continue;
 			}
-			out.extend(self.dispatch.collide_all(&self.compounds, a, b));
+			let stores = ShapeStores::new(&self.compounds, &self.meshes, &self.height_fields);
+			out.extend(self.dispatch.collide_all_in(stores, a, b));
 		}
 		out
 	}

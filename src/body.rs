@@ -285,8 +285,17 @@ impl Body {
 		debug_assert!((settings.rotation.length_squared() - Fixed::ONE).abs() <= Fixed::from_int(4), "Body::new: rotation не единичный");
 		let dynamic = settings.motion_type == MotionType::Dynamic && settings.mass > Fixed::ZERO;
 		debug_assert!(
-			!dynamic || !matches!(settings.shape, Some(Shape::Plane(_) | Shape::StaticCompound(_))),
-			"Body::new: plane не может быть динамическим (JPH MustBeStatic)"
+			!dynamic || !matches!(
+				settings.shape,
+				Some(
+					Shape::Plane(_)
+						| Shape::StaticCompound(_)
+						| Shape::Mesh(_)
+						| Shape::HeightField(_)
+						| Shape::Triangle(_)
+				)
+			),
+			"Body::new: plane/mesh/heightfield/static compound не могут быть динамическими (JPH MustBeStatic)"
 		);
 		let local_bounds = match settings.shape {
 			Some(shape) => shape.local_bounds(),

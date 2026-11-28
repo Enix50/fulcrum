@@ -9,7 +9,8 @@ use crate::physics_system::PhysicsSystem;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::shapes::{
-    CapsuleShape, ConvexHullShape, Shape, StaticCompoundShape, StaticCompoundStore, SubShapeId,
+    CapsuleShape, ConvexHullShape, HeightFieldShape, HeightFieldStore, MeshShape, MeshStore, Shape,
+    ShapeStores, StaticCompoundShape, StaticCompoundStore, SubShapeId, TriangleShape,
 };
 use crate::vec3::Vec3;
 
@@ -98,10 +99,32 @@ fn axis_vec(axis: usize) -> Vec3 {
 }
 
 impl Shape {
-    /// Вернуть `false`, когда collector решил остановить обход.
+    /// Старый вызов без mesh/heightfield store; для сцен без новых форм.
     pub fn cast_ray(
         &self,
         store: &StaticCompoundStore,
+        body: BodyId,
+        position: Vec3,
+        rotation: Quat,
+        ray: Ray,
+        collector: &mut dyn RayCastCollector,
+    ) -> bool {
+        let meshes = MeshStore::new();
+        let height_fields = HeightFieldStore::new();
+        self.cast_ray_in(
+            ShapeStores::new(store, &meshes, &height_fields),
+            body,
+            position,
+            rotation,
+            ray,
+            collector,
+        )
+    }
+
+    /// Вернуть `false`, когда collector решил остановить обход.
+    pub fn cast_ray_in(
+        &self,
+        stores: ShapeStores<'_>,
         body: BodyId,
         position: Vec3,
         rotation: Quat,
@@ -115,7 +138,17 @@ impl Shape {
             Shape::Capsule(s) => cast_capsule(*s, body, position, rotation, ray, collector),
             Shape::ConvexHull(s) => cast_convex_hull(*s, body, position, rotation, ray, collector),
             Shape::StaticCompound(s) => {
-                cast_static_compound(store, *s, body, position, rotation, ray, collector)
+                cast_static_compound(stores, *s, body, position, rotation, ray, collector)
+            }
+            Shape::Mesh(s) => cast_mesh(stores, *s, body, position, rotation, ray, collector),
+            Shape::HeightField(s) => {
+                cast_height_field(stores, *s, body, position, rotation, ray, collector)
+            }
+            Shape::Triangle(s) => {
+                cast_triangles(
+                    std::iter::once((*s, SubShapeId::EMPTY)),
+                    body, position, rotation, ray, collector,
+                )
             }
         }
     }
@@ -366,15 +399,23 @@ fn cast_convex_hull(
     })
 }
 
-/// `RayCastCollector`, который подставляет ID ребёнка в hit родителя.
+/// `RayCastCollector`, который дописывает ID ребёнка поверх локального ID,
+/// найденного внутри child (например, треугольника mesh). Jolt кладёт биты
+/// родителя младше, поэтому локальный ID сдвигается на `parent_bits`.
 struct SubShapeRayCollector<'a> {
     inner: &'a mut dyn RayCastCollector,
     id: SubShapeId,
+    parent_bits: u32,
 }
 
 impl RayCastCollector for SubShapeRayCollector<'_> {
     fn add_hit(&mut self, mut hit: RayCastHit) -> bool {
-        hit.sub_shape_id = self.id;
+        let local = if hit.sub_shape_id.is_empty() {
+            SubShapeId::from_raw(0)
+        } else {
+            hit.sub_shape_id
+        };
+        hit.sub_shape_id = SubShapeId::with_parent(self.id, self.parent_bits, local);
         self.inner.add_hit(hit)
     }
 }
@@ -413,7 +454,7 @@ fn ray_aabb_entry(ray: Ray, bounds: AABox) -> Option<Fixed> {
 /// рованном порядке. Внутренний луч переводится только для отсечения по AABB;
 /// сам cast ребёнка идёт в мировых координатах через его transform.
 fn cast_static_compound(
-    store: &StaticCompoundStore,
+    stores: ShapeStores<'_>,
     compound: StaticCompoundShape,
     body: BodyId,
     position: Vec3,
@@ -427,7 +468,8 @@ fn cast_static_compound(
         inv.rotate_vec3(ray.direction),
         ray.max_distance,
     );
-    let children = store.children_of(compound);
+    let children = stores.compounds.children_of(compound);
+    let parent_bits = SubShapeId::bits_for_len(children.len());
     let mut candidates = Vec::new();
     for (index, child) in children.iter().enumerate() {
         if let Some(entry) = ray_aabb_entry(local_ray, child.local_bounds()) {
@@ -438,9 +480,13 @@ fn cast_static_compound(
 
     for (_, _, index) in candidates {
         let child = &children[index];
-        let mut adapter = SubShapeRayCollector { inner: collector, id: child.id };
-        if !child.shape.cast_ray(
-            store,
+        let mut adapter = SubShapeRayCollector {
+            inner: collector,
+            id: child.id,
+            parent_bits,
+        };
+        if !child.shape.cast_ray_in(
+            stores,
             body,
             child.world_position(position, rotation),
             child.world_rotation(rotation),
@@ -453,12 +499,124 @@ fn cast_static_compound(
     true
 }
 
+/// Общий ray/triangle для mesh и height field. Всё считается в локальных
+/// координатах формы, backfaces отбрасываются по умолчанию Jolt; hits
+/// сортируются по `(distance, sub_shape_id)`, чтобы `AnyHitCollector` получал
+/// ближайший triangle детерминированно.
+fn cast_triangles<I>(
+    triangles: I,
+    body: BodyId,
+    position: Vec3,
+    rotation: Quat,
+    ray: Ray,
+    collector: &mut dyn RayCastCollector,
+) -> bool
+where
+    I: Iterator<Item = (TriangleShape, SubShapeId)>,
+{
+    const DET_EPS: Fixed = Fixed::from_raw(4);
+    let inv = rotation.conjugate();
+    let local_origin = inv.rotate_vec3(ray.origin - position);
+    let local_dir = inv.rotate_vec3(ray.direction);
+    let local_ray = Ray::new(local_origin, local_dir, ray.max_distance);
+    let mut hits = Vec::new();
+
+    for (triangle, sub_id) in triangles {
+        let Some(normal) = triangle.normal() else { continue };
+        // Jolt `RayCastSettings` по умолчанию игнорирует backfaces triangle.
+        if normal.dot(local_dir) >= Fixed::ZERO {
+            continue;
+        }
+        if ray_aabb_entry(local_ray, triangle.local_bounds()).is_none() {
+            continue;
+        }
+        let e1 = triangle.b - triangle.a;
+        let e2 = triangle.c - triangle.a;
+        let p = local_dir.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() <= DET_EPS {
+            continue;
+        }
+        let inv_det = Fixed::ONE / det;
+        let tv = local_origin - triangle.a;
+        let u = tv.dot(p) * inv_det;
+        if u < Fixed::ZERO || u > Fixed::ONE {
+            continue;
+        }
+        let q = tv.cross(e1);
+        let v = local_dir.dot(q) * inv_det;
+        if v < Fixed::ZERO || u + v > Fixed::ONE {
+            continue;
+        }
+        let t = e2.dot(q) * inv_det;
+        if t < Fixed::ZERO || t > ray.max_distance {
+            continue;
+        }
+        hits.push((
+            t,
+            sub_id.raw(),
+            RayCastHit {
+                body,
+                distance: t,
+                point: ray.origin + ray.direction * t,
+                normal: rotation.rotate_vec3(normal),
+                sub_shape_id: sub_id,
+            },
+        ));
+    }
+    hits.sort_unstable_by_key(|&(t, id, _)| (t, id));
+    for (_, _, hit) in hits {
+        if !collector.add_hit(hit) {
+            return false;
+        }
+    }
+    true
+}
+
+fn cast_mesh(
+    stores: ShapeStores<'_>,
+    mesh: MeshShape,
+    body: BodyId,
+    position: Vec3,
+    rotation: Quat,
+    ray: Ray,
+    collector: &mut dyn RayCastCollector,
+) -> bool {
+    let triangles = stores.meshes.triangles_of(mesh).iter()
+        .map(|triangle| (triangle.triangle(), triangle.sub_id));
+    cast_triangles(triangles, body, position, rotation, ray, collector)
+}
+
+fn cast_height_field(
+    stores: ShapeStores<'_>,
+    field: HeightFieldShape,
+    body: BodyId,
+    position: Vec3,
+    rotation: Quat,
+    ray: Ray,
+    collector: &mut dyn RayCastCollector,
+) -> bool {
+    let (nx, nz) = field.sample_count();
+    let triangles = (0..nz - 1).flat_map(move |z| {
+        (0..nx - 1).flat_map(move |x| {
+            (0..2).map(move |triangle| {
+                (
+                    stores.height_fields.triangle(field, x, z, triangle),
+                    field.cell_sub_id(x, z, triangle),
+                )
+            })
+        })
+    });
+    cast_triangles(triangles, body, position, rotation, ray, collector)
+}
+
 impl PhysicsSystem {
     /// Обход всех тел в детерминированном порядке слотов BodyManager.
     pub fn cast_ray(&self, ray: Ray, collector: &mut impl RayCastCollector) -> bool {
+        let stores = ShapeStores::new(&self.compounds, &self.meshes, &self.height_fields);
         for body in self.bodies.iter() {
             let Some(shape) = body.shape else { continue };
-            if !shape.cast_ray(&self.compounds, body.id, body.position, body.rotation, ray, collector) {
+            if !shape.cast_ray_in(stores, body.id, body.position, body.rotation, ray, collector) {
                 return false;
             }
         }

@@ -229,14 +229,15 @@ fn build(
 		let general = |body: &Body| matches!(
 			body.shape.map(|s| s.shape_type()),
 			Some(ShapeType::ConvexHull | ShapeType::Capsule));
-		// У compound несколько детей дают несколько многообразий одной пары
-		// тел; индекс точки в них не совпадает. Локальные координаты едут с
-		// родителем, поэтому по ним импульсы разных детей не склеиваются.
+		// У compound/mesh/heightfield одна пара тел даёт несколько многообразий;
+		// индекс точки в них не совпадает. Локальные координаты едут с
+		// родителем, поэтому по ним импульсы разных под-форм не склеиваются.
 		let positional = |body: &Body| matches!(
 			body.shape.map(|s| s.shape_type()),
-			Some(ShapeType::ConvexHull | ShapeType::Capsule | ShapeType::StaticCompound));
+			Some(ShapeType::ConvexHull | ShapeType::Capsule));
+		let has_sub_shape = !m.sub_a.is_empty() || !m.sub_b.is_empty();
 		let deep_policy = general(ba) || general(bb);
-		let use_identity = positional(ba) || positional(bb);
+		let use_identity = positional(ba) || positional(bb) || has_sub_shape;
 		let pair = (m.a.raw(), m.b.raw());
 		let n = m.normal.normalized();
 		let tangents = tangent_basis(n);
@@ -252,10 +253,18 @@ fn build(
 			} else {
 				None
 			};
-			let cached = identity
-				.and_then(|id| general_cached(general_cache, pair, id))
-				.or_else(|| cache.get(&key).copied())
-				.unwrap_or_default();
+			// Для под-форм индексный ключ не уникален: он сбрасывается в 0 в
+			// каждом manifold. Старый FCL1-кэш остаётся только для обычных пар.
+			let cached = if has_sub_shape {
+				identity
+					.and_then(|id| general_cached(general_cache, pair, id))
+					.unwrap_or_default()
+			} else {
+				identity
+					.and_then(|id| general_cached(general_cache, pair, id))
+					.or_else(|| cache.get(&key).copied())
+					.unwrap_or_default()
+			};
 			let r_a = p.position - ba.position;
 			let r_b = p.position - bb.position;
 			let initial_vn = (point_velocity(bb, r_b) - point_velocity(ba, r_a)).dot(n);
@@ -725,6 +734,62 @@ mod tests {
 		assert_eq!(cs.len(), 2);
 		assert_eq!(cs[0].normal_impulse, Fixed::ZERO, "ближняя точка получила чужой импульс");
 		assert_eq!(cs[1].normal_impulse, Fixed::ONE, "дальняя точка потеряла свой импульс");
+	}
+
+	#[test]
+	fn sub_shape_manifold_does_not_reuse_index_cache_across_triangles() {
+		use crate::narrowphase::manifold::ContactPoint;
+		use crate::{
+			BodyCreationSettings, BoxShape, MeshTriangle, MotionType, PhysicsSystem, SubShapeId,
+		};
+
+		let mut world = PhysicsSystem::new();
+		let mesh = world.create_mesh(&[MeshTriangle::new(
+			Vec3::new(-Fixed::ONE, Fixed::ZERO, -Fixed::ONE),
+			Vec3::new(Fixed::ONE, Fixed::ZERO, Fixed::ONE),
+			Vec3::new(-Fixed::ONE, Fixed::ZERO, Fixed::ONE),
+		)]);
+		let mut bodies = BodyManager::new();
+		let floor = bodies.create_body(&BodyCreationSettings {
+			motion_type: MotionType::Static,
+			shape: Some(mesh.into()),
+			..Default::default()
+		});
+		let box_body = bodies.create_body(&BodyCreationSettings {
+			motion_type: MotionType::Dynamic,
+			mass: Fixed::ONE,
+			position: Vec3::new(Fixed::ZERO, Fixed::from_f64(0.49), Fixed::ZERO),
+			shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
+			..Default::default()
+		});
+
+		// Индекс 0 в FCL1-кэше принадлежит другому triangle: раньше он выдавал
+		// его импульс новому triangle, потому что ключ `(a,b,index)` общий.
+		let key = ContactKey { a: floor.raw(), b: box_body.raw(), index: 0 };
+		let mut old = BTreeMap::new();
+		old.insert(key, ContactCache {
+			normal_impulse: Fixed::from_int(7),
+			tangent_impulse: [Fixed::ZERO; 2],
+		});
+		let manifold = ContactManifold {
+			a: floor,
+			b: box_body,
+			sub_a: SubShapeId::from_raw(1),
+			sub_b: SubShapeId::EMPTY,
+			normal: Vec3::axis_y(),
+			points: vec![ContactPoint::new(
+				Vec3::new(Fixed::from_f64(0.25), Fixed::from_f64(0.5), Fixed::ZERO),
+				Fixed::from_f64(0.01),
+			)],
+		};
+
+		let cs = build(&bodies, &[manifold], &old, &BTreeMap::new());
+		assert_eq!(cs.len(), 1);
+		assert_eq!(
+			cs[0].normal_impulse,
+			Fixed::ZERO,
+			"импульс другого triangle не должен попасть в новый контакт"
+		);
 	}
 
 	#[test]
