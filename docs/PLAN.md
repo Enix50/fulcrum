@@ -10,13 +10,15 @@
   общий путь для будущих выпуклых форм. Пирамида 10×10 и пирамида из капсул
   стоят 600 тиков, «дождь» из 500 тел устойчив, реплей бит-точен, контрольные
   величины Jolt запечены в oracle-тесте.
-- Фаза 5 начата: broadphase v1 заменил O(n²) — квадродерево в XZ с четырьмя
+- Фаза 5 закрыта: broadphase v1 заменил O(n²) — квадродерево в XZ с четырьмя
   потомками, слоями static/moving и детерминированной сортировкой пар; для
   маленьких сцен оставлен быстрый перебор с тем же результатом; путь дерева
-  проверен тестом на 100 тел. `ConvexHullShape` добавлен: support по точкам,
-  детерминированные грани для ray cast, collide через GJK/EPA и аналитика
-  против плоскости. Golden-хеши и порядок пар не изменились.
-  Остаток Фазы 5: Mesh, HeightField.
+  проверен тестом на 100 тел. Добавлены `ConvexHullShape`, `StaticCompoundShape`,
+  `MeshShape` и `HeightFieldShape`: sub-shape ID, рекурсивный contact path,
+  ray cast через store и фильтры object layer/group до narrow phase. Старые
+  golden-хеши и формат FCL1 не сдвинуты, полный реплей бит-детерминирован.
+  Явно отложены: internal-edge removal, точные массовые свойства hull,
+  decorators форм и инкрементальная перестройка broadphase (Фаза 8).
 - 2026-11-27 — baseline зафиксирован: весь текущий код и документы вошли в
   первый коммит; `cargo test -p fulcrum` зелёный (22 unit + 2 integration).
 
@@ -65,6 +67,11 @@
 - feat: ray cast через `StaticCompoundStore` завершает compound-ветку Фазы 5 (Jolt `CompoundShapeVisitors.h`, `StaticCompoundShape.cpp`). `RayCastHit` получил `sub_shape_id` (`EMPTY` у обычных тел, входит в `StableHash`); `Shape::cast_ray` теперь принимает `&StaticCompoundStore`, поэтому прямое время без store невозможно, а `PhysicsSystem::cast_ray` передаёт свой store. `cast_static_compound` переводит луч в локальные оси только для отсечения по AABB детей, сортирует кандидатов по entry (детерминированный tie-break по sub id и индексу) и вызывает обычный cast ребёнка через адаптер, подставляющий ID под-формы. Внутренние collector-ы переведены на `&mut dyn RayCastCollector`, чтобы избежать бесконечной мономорфизации при вложенном адаптере. `tests/phase5_static_compound_ray.rs` проверяет попадание в нужного ребёнка и его ID, выбор ближнего child для AnyHit вопреки порядку вставки, совпадение с отдельным телом при повороте родителя и ребёнка, а также промах. Золотые хеши, debug/release и `cargo check --workspace --all-targets` зелёные.
 - feat: добавлены фильтры коллизий Фазы 5 по образцу Jolt 5.5.1 (`ObjectLayer.h`, `BroadPhaseLayer.h`, `CollisionGroup.h`, `GroupFilterTable.h`, `QuadTree.cpp`, `Body.inl`): `ObjectLayerPairFilter`, `ObjectVsBroadPhaseLayerFilter`, `CollisionGroup`/`GroupFilter`. Таблицы повторяют нормализацию Jolt (object layer — треугольник «все запрещены», подгруппы — «все разрешены»), а фильтры по умолчанию разрешают все пары, поэтому golden-цепочки не сдвигаются. `PhysicsSystem::pair_allowed()` вызывается в `collect_pairs()` и в пробуждении спящих: отклонённая пара не доходит ни до `collide_all()`, ни до wake-up; симметричные предикаты слоёв/групп вызываются в обе стороны канонической пары, а направленный object-vs-broadphase — активной стороной относительно дерева цели, как в Jolt. `CollisionGroup` лежит в `Body` как статическая конфигурация сцены (как форма): не входит в `StableHash` и FCL1, формат снимка и хеши не изменены. `tests/phase5_filters.rs` проверяет отсечение пар по object layer, по object-vs-broadphase, по group/subgroup, отсутствие пробуждения, отсутствие manifold у compound и независимость state_hash от группы. Полный реплей демо остался бит-детерминированным (`0x386f5198a84ff783`), `cargo test -p fulcrum` debug/release и `cargo check --workspace --all-targets` зелёные. Следующий срез — Mesh и HeightField.
 - feat: минимальная поддержка `MeshShape`/`HeightFieldShape` по Jolt 5.5.1 (`MeshShape.cpp`, `HeightFieldShape.cpp`, `CollideConvexVsTriangles.cpp`, `CollideSphereVsTriangles.cpp`, `CollisionDispatch.cpp`). `ShapeType::Mesh=6`, `HeightField=7` и внутренний `Triangle=8` добавлены в конец enum; старые дискриминанты 0..5, таблица 5×5, `StableHash`, `SaveState`/FCL1 и golden-хеши не тронуты. Append-only `MeshStore`/`HeightFieldStore` живут в `PhysicsSystem` как статическая конфигурация; `Shape` остаётся `Copy`, новые тела статические. `CollisionDispatch::collide_all_in()` рекурсивно раскрывает compound/mesh/heightfield, передаёт унаследованные `sub_a/sub_b` и биты пути; triangle всегда идёт первой стороной в `convex_convex_manifold`, а swap-обёртка расставляет ids и нормаль. Поддерживаются только convex/sphere против triangles; mesh–mesh, heightfield–heightfield, mesh–heightfield и plane–surface остаются неподдерживаемыми, как в Jolt. `SubShapeId` кладёт биты родителя младше локального ID, включая heightfield `((x + z*nx) << 1) | triangle` с Jolt-порядком triangles (бит 0 — нижняя, бит 1 — верхняя); старшие биты не заполняются единицами, как в Jolt, поэтому сравниваются только записанные биты пути. Пустой путь compound с одним ребёнком — валидный ID `0`, корень без под-формы — `EMPTY`. `Shape::cast_ray_in()` считает пересечения в локальных осях, отбрасывает backfaces по умолчанию Jolt, сортирует hits по `(distance, sub_shape_id)` и проставляет `RayCastHit.sub_shape_id`, включая mesh внутри compound. Для многообразий с под-формами warm start берётся только из позиционного кэша: общий индексный ключ FCL1 сбрасывается в каждом manifold и склеивал бы импульсы разных triangles. `InternalEdgeRemovingCollector` и enhanced internal edge removal отложены: это качество контактов на внутренних рёбрах, а не базовая поддержка. `tests/phase5_mesh_heightfield.rs` проверяет опору куба на mesh и сферы на height field, стабильность sub-ID, ray cast, вложенный mesh в compound, ignore-backfaces и бит-детерминизм. Полный реплей демо остался бит-детерминированным (`0x386f5198a84ff783`), `cargo test -p fulcrum` debug/release и `cargo check --workspace --all-targets` зелёные; в демо-снимере добавлен явный отказ на новых статических формах, чтобы не записать нечитаемый снимок.
+
+- docs: Фаза 5 закрыта как минимальный детерминированный статический мир —
+  broadphase, hull, compound, фильтры, mesh и heightfield зафиксированы в логе;
+  quality/performance-хвосты явно перенесены в последующие фазы без сдвига
+  golden-хешей и FCL1.
 
 ---
 
@@ -407,6 +414,13 @@ capsule pyramid стабильна.
 heightfield-рельеф, дождь сфер — работает; перестройка дерева не ломает
 детерминизм (хеш-цепочка шагов неизменна между прогонами с разным
 «грязным» стартовым состоянием дерева).
+
+**Статус (2026-11-28):** фаза закрыта по базовой корректности статического
+мира и детерминизму: все перечисленные формы и фильтры подключены, старые
+golden-цепочки не сдвинуты. Internal-edge removal и точные массовые свойства
+hull остаются работами по качеству контактов; decorators форм и полный
+стресс-сценарий «лес» вместе с инкрементальной broadphase переносятся в
+Фазы 8/9 как performance/extension-задачи.
 
 ---
 
