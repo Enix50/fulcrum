@@ -1,14 +1,16 @@
-//! Фаза 5: редкий случай из снимка демо — оболочка «повисла на ребре» куба.
-//! Раньше единственная точка контакта прыгала между почти равными вершинами
-//! тетраэдра (z=−2.63…−0.33) и warm start раскачивал тело. Теперь генерация
-//! даёт все опорные точки ребра, и они стабильны из тика в тик.
+//! Фаза 5: hull на ребре куба не должен зависать.
+//!
+//! Раньше тест закреплял обратное: опорная вершина оболочки за пределами
+//! верхней грани куба давала фантомный контакт, COM оказывался внутри
+//! фиктивного полигона, а сон замораживал позу. Теперь legacy-точки вне
+//! реальной грани отбрасываются, и тело опрокидывается через край.
 
 use fulcrum::{
 	BodyCreationSettings, BodyId, BoxShape, ConvexHullShape, Fixed, MotionType, PhysicsSystem,
 	PlaneShape, Quat, Vec3,
 };
 
-const STEPS: usize = 120;
+const STEPS: usize = 300;
 
 fn hull_shape() -> ConvexHullShape {
 	let one = Fixed::ONE;
@@ -20,8 +22,8 @@ fn hull_shape() -> ConvexHullShape {
 	])
 }
 
-/// Точное состояние из `fulcrum_snapshot.bin` (тела 1 и 6): пол, первый куб
-/// и оболочка. Остальные тела сцены на этот инвариант не влияют.
+/// Точное состояние из старого `fulcrum_snapshot.bin` (тела 1 и 6): пол,
+/// первый куб и оболочка. Остальные тела сцены на инвариант не влияют.
 fn scene() -> (PhysicsSystem, BodyId, BodyId) {
 	let mut w = PhysicsSystem::new();
 	w.create_body(&BodyCreationSettings {
@@ -55,10 +57,11 @@ fn scene() -> (PhysicsSystem, BodyId, BodyId) {
 #[derive(Debug)]
 struct Metrics {
 	hash: u64,
-	max_v2: f64,
-	max_w2: f64,
-	min_points_early: usize,
-	settled_at: Option<usize>,
+	/// Контакты вне верхней грани куба (фантомная опора).
+	off_face_points: usize,
+	/// Тело уснуло, не покинув опору: зависание.
+	slept_above_edge: bool,
+	min_y: f64,
 	final_y: f64,
 }
 
@@ -66,34 +69,37 @@ fn run(verbose: bool) -> Metrics {
 	let (mut w, cube, hull_id) = scene();
 	let mut m = Metrics {
 		hash: 0,
-		max_v2: 0.0,
-		max_w2: 0.0,
-		min_points_early: usize::MAX,
-		settled_at: None,
+		off_face_points: 0,
+		slept_above_edge: false,
+		min_y: f64::MAX,
 		final_y: 0.0,
 	};
 	for step in 0..STEPS {
 		w.step();
-		if let Some(manifold) = w.collect_manifolds().into_iter().find(|m|
+		let cube_body = w.bodies.get(cube);
+		let inv = cube_body.rotation.conjugate();
+		for manifold in w.collect_manifolds().into_iter().filter(|m|
 			(m.a == cube && m.b == hull_id) || (m.a == hull_id && m.b == cube))
 		{
-			if step < 10 {
-				m.min_points_early = m.min_points_early.min(manifold.points.len());
+			for p in &manifold.points {
+				let local = inv.rotate_vec3(p.position - cube_body.position);
+				let edge = Fixed::from_f64(0.02);
+				if local.x.abs() > Fixed::ONE + edge
+					|| local.z.abs() > Fixed::ONE + edge
+					|| (local.y.abs() - Fixed::ONE).abs() > edge
+				{
+					m.off_face_points += 1;
+				}
 			}
 		}
 		let body = w.bodies.get(hull_id);
 		m.final_y = body.position.y.to_f64();
-		if let Some(motion) = body.motion {
-			let v2 = motion.linear_velocity.length_squared().to_f64();
-			let w2 = motion.angular_velocity.length_squared().to_f64();
-			m.max_v2 = m.max_v2.max(v2);
-			m.max_w2 = m.max_w2.max(w2);
-			if m.settled_at.is_none() && v2 == 0.0 && w2 == 0.0 && !body.is_active {
-				m.settled_at = Some(step);
-			}
-			if verbose && step < 20 {
-				println!("шаг {step}: y={:.6} v²={v2:.6} w²={w2:.6}", m.final_y);
-			}
+		m.min_y = m.min_y.min(m.final_y);
+		if !body.is_active && m.final_y > 3.0 {
+			m.slept_above_edge = true;
+		}
+		if verbose && step % 30 == 0 {
+			println!("шаг {step}: y={:.6} active={}", m.final_y, body.is_active);
 		}
 	}
 	m.hash = w.state_hash();
@@ -101,19 +107,19 @@ fn run(verbose: bool) -> Metrics {
 }
 
 #[test]
-fn hull_balancing_on_cube_edge_has_stable_contacts_and_stops_jittering() {
+fn hull_over_cube_edge_tips_instead_of_hovering() {
 	let m = run(true);
 	println!("метрики: {m:?}");
-	assert!(m.min_points_early >= 2, "опорное ребро даёт одну точку: {}", m.min_points_early);
-	assert!(m.max_v2 < 0.06, "v² всплеск: {}", m.max_v2);
-	assert!(m.max_w2 < 0.03, "w² всплеск: {}", m.max_w2);
-	assert!(m.settled_at.is_some_and(|s| s < 60), "hull не засыпает: {m:?}");
-	assert!((m.final_y - 3.44).abs() < 0.1, "hull улетел/упал: y={}", m.final_y);
+	assert_eq!(m.off_face_points, 0, "контакт вне грани куба даёт фантомную опору");
+	assert!(!m.slept_above_edge, "hull уснул над опорой: {m:?}");
+	assert!(m.min_y < 3.0, "hull не сошёл с ребра: min_y={}", m.min_y);
+	assert!(m.final_y < 1.0, "hull не упал на пол: y={}", m.final_y);
 }
 
 #[test]
-fn edge_balance_replay_is_bit_deterministic() {
+fn edge_tip_replay_is_bit_deterministic() {
 	let a = run(false);
 	let b = run(false);
 	assert_eq!(a.hash, b.hash, "два прогона разошлись в битах");
+	assert_eq!(a.final_y, b.final_y);
 }

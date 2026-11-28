@@ -22,7 +22,9 @@
 //! `FULCRUM_SNAPSHOT_ONLY=0,1,6` — оставить только перечисленные тела,
 //! обнулив остальные (дыры и raw id сохраняются, ключи кэша не сдвигаются);
 //! `FULCRUM_SNAPSHOT_TRACE_CONTACTS=1` — печать нормали, точек и импульсов;
-//! `FULCRUM_SNAPSHOT_DUMP=1` — печать точного состояния тела трассировки.
+//! `FULCRUM_SNAPSHOT_DUMP=1` — печать точного состояния тела трассировки;
+//! `FULCRUM_SNAPSHOT_WAKE=N` — принудительно разбудить тело N после restore
+//! (статичное тело не будит спящих, поэтому так проверяют опрокидывание из снимка).
 
 use fulcrum::recorder::{SaveState, StateRecorder};
 use fulcrum::{
@@ -119,6 +121,7 @@ fn replay(
 	verbose: bool,
 	only: Option<&[usize]>,
 	trace_contacts: bool,
+	wake_body: Option<usize>,
 ) -> (u64, Vec<(usize, Vec3, Fixed, Fixed)>) {
 	let mut w = PhysicsSystem::new();
 	for spec in shapes {
@@ -142,6 +145,11 @@ fn replay(
 				body.is_active = false;
 			}
 		}
+	}
+	if let Some(index) = wake_body {
+		let body = w.bodies.iter_mut().nth(index).expect("тело для пробуждения");
+		body.is_active = true;
+		body.reset_sleep_tracking();
 	}
 	if verbose {
 		println!("старт: hash={:#018x}, тел={}", w.state_hash(), w.bodies.len());
@@ -222,9 +230,11 @@ fn replay_snapshot_from_demo() {
 		s.split(',').filter_map(|v| v.trim().parse().ok()).collect::<Vec<usize>>()
 	});
 	let trace_contacts = std::env::var("FULCRUM_SNAPSHOT_TRACE_CONTACTS").as_deref() == Ok("1");
+	let wake_body = std::env::var("FULCRUM_SNAPSHOT_WAKE")
+		.ok().and_then(|s| s.parse().ok());
 
-	let (hash_a, samples_a) = replay(&shapes, &state, steps, trace_body, true, only.as_deref(), trace_contacts);
-	let (hash_b, samples_b) = replay(&shapes, &state, steps, trace_body, false, only.as_deref(), false);
+	let (hash_a, samples_a) = replay(&shapes, &state, steps, trace_body, true, only.as_deref(), trace_contacts, wake_body);
+	let (hash_b, samples_b) = replay(&shapes, &state, steps, trace_body, false, only.as_deref(), false, wake_body);
 	println!("финал: hash_a={hash_a:#018x} hash_b={hash_b:#018x}");
 	assert_eq!(hash_a, hash_b, "реплей не бит-детерминирован");
 	assert_eq!(samples_a, samples_b);

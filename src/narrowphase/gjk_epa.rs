@@ -407,14 +407,46 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
     Some((n, depth, point))
 }
 
+/// Проверка: лежит ли точка на опорной грани куба. Jolt не создаёт контакт
+/// вне опорных граней обеих форм; вершина оболочки за ребром давала фантомный
+/// рычаг и удерживала тело в воздухе.
+fn on_box_face(b: &Body, point: Vec3, n: Vec3) -> bool {
+    let Some(Shape::Box(box_shape)) = b.shape else {
+        return true;
+    };
+    let inv_rot = b.rotation.conjugate();
+    let support = -(inv_rot.rotate_vec3(n)); // грань B смотрит на A
+    let mut axis = 0;
+    for k in 1..3 {
+        if support.get(k).abs() > support.get(axis).abs() {
+            axis = k;
+        }
+    }
+    let h = box_shape.half_extents;
+    let mut local = inv_rot.rotate_vec3(point - b.position);
+    let face_sign = if support.get(axis) >= Fixed::ZERO { Fixed::ONE } else { -Fixed::ONE };
+    local.set(axis, face_sign * h.get(axis));
+    for k in 0..3 {
+        if k != axis {
+            local.set(k, local.get(k).clamp(-h.get(k), h.get(k)));
+        }
+    }
+    let clamped = b.rotation.rotate_vec3(local) + b.position;
+    (clamped - point).length_squared() <= Fixed::from_raw(64)
+}
+
 /// Прежняя генерация точек по опорным вершинам оболочки. Оставляем её как
-/// запасной источник: отсечение по реальной грани куба теряет вершины,
-/// выходящие за пределы грани, а они дают рычаг, стабилизирующий равновесие
-/// на ребре (регрессия `phase5_edge_balance`).
+/// запасной источник рычага на грани куба, но только для вершин, чья проекция
+/// действительно попадает на грань. Вершина за ребром раньше давала фантомную
+/// опору: COM оказывался внутри фиктивного полигона и тело висело в воздухе.
 fn legacy_hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) -> Vec<ContactPoint> {
     let vertices = flat_vertices(a.shape, a.local_bounds);
     if vertices.is_empty() {
-        return vec![ContactPoint::new(fallback, depth)];
+        return if on_box_face(b, fallback, n) {
+            vec![ContactPoint::new(fallback, depth)]
+        } else {
+            Vec::new()
+        };
     }
     let world: Vec<Vec3> = vertices.iter()
         .map(|p| a.rotation.rotate_vec3(*p) + a.position)
@@ -432,18 +464,21 @@ fn legacy_hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: V
         if pen <= Fixed::ZERO {
             continue;
         }
-        out.push(ContactPoint::new(*p - n * pen, pen));
+        let projected = *p - n * pen;
+        // Опорная вершина висит за ребром куба: её проекция на плоскость
+        // грани не лежит на самой грани и даёт фантомную опору.
+        if on_box_face(b, projected, n) {
+            out.push(ContactPoint::new(projected, pen));
+        }
     }
-    if out.is_empty() {
-        vec![ContactPoint::new(fallback, depth)]
-    } else {
-        out
-    }
+    out
 }
 
 /// Контакты оболочки с кубом: отсечение опорных граней по Jolt плюс
 /// опорные вершины прежнего алгоритма. Первое даёт устойчивое многообразие
-/// на склоне, второе сохраняет равновесие на ребре.
+/// на склоне, второе сохраняет рычаг в пределах реальной грани куба.
+/// EPA-fallback тоже отбрасывается, если он висит за гранью: иначе точка
+/// вне куба снова становится фантомной опорой.
 fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) -> Vec<ContactPoint> {
     let clipped = face_clip::hull_box_points(a, b, n, depth, fallback);
     let legacy = legacy_hull_box_points(a, b, n, depth, fallback);
@@ -453,6 +488,9 @@ fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) ->
             continue;
         }
         out.push(p);
+    }
+    if out.is_empty() && on_box_face(b, fallback, n) {
+        out.push(ContactPoint::new(fallback, depth));
     }
     out.sort_by_key(|p| (p.position.x.raw(), p.position.y.raw(), p.position.z.raw()));
     out.truncate(4);
@@ -499,6 +537,17 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn off_face_points_are_rejected() {
+        let one = Fixed::ONE;
+        let box_body = body(1, Shape::Box(BoxShape::new(Vec3::splat(one))), 2.0);
+        // Нормаль от A (сверху) к B: опорная грань B — верхняя.
+        let n = -Vec3::axis_y();
+        let top = Fixed::from_int(3);
+        assert!(on_box_face(&box_body, Vec3::new(Fixed::ZERO, top, one), n));
+        assert!(!on_box_face(&box_body, Vec3::new(Fixed::ZERO, top, one + one), n));
     }
 
     #[test]
