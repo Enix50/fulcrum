@@ -43,6 +43,7 @@ fn shape(t: ShapeType) -> Shape {
 		ShapeType::Plane => PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into(),
 		ShapeType::Capsule => CapsuleShape::new(Fixed::HALF, Fixed::HALF).into(),
 		ShapeType::ConvexHull => hull().into(),
+		ShapeType::StaticCompound => panic!("sweepOldTypes: compound не входит в старые 15 пар"),
 	}
 }
 

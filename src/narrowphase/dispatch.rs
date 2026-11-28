@@ -30,6 +30,7 @@ fn idx(t: ShapeType) -> usize {
         ShapeType::Plane => 2,
         ShapeType::Capsule => 3,
         ShapeType::ConvexHull => 4,
+        ShapeType::StaticCompound => 5,
     }
 }
 
@@ -107,6 +108,11 @@ impl CollisionDispatch {
 
     #[inline]
     pub fn get(&self, a: ShapeType, b: ShapeType) -> Option<CollideFn> {
+        // Compound пока раскрывается на уровне PhysicsSystem через store;
+        // прямой вызов таблицы для него не определён.
+        if matches!(a, ShapeType::StaticCompound) || matches!(b, ShapeType::StaticCompound) {
+            return None;
+        }
         self.table[idx(a)][idx(b)]
     }
 

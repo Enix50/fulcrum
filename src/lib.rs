@@ -55,8 +55,9 @@ pub use mat44::Mat44;
 pub use aabox::AABox;
 pub use body::{Body, BodyCreationSettings, BodyId, MotionProperties, MotionType};
 pub use shapes::{
-	AnyHitCollector, BoxShape, CapsuleShape, ClosestHitCollector, ConvexHullShape, ConvexShape,
-	PlaneShape, Ray, RayCastCollector, RayCastHit, Shape, ShapeType, SphereShape,
+	AnyHitCollector, BoxShape, CapsuleShape, ClosestHitCollector, CompoundChild, ConvexHullShape,
+	ConvexShape, PlaneShape, Ray, RayCastCollector, RayCastHit, Shape, ShapeType, SphereShape,
+	StaticCompoundShape, StaticCompoundStore, SubShapeId, MAX_COMPOUND_CHILDREN,
 };
 pub use narrowphase::{
 	box_box_manifold, box_plane_manifold, capsule_plane_manifold, convex_convex_manifold,

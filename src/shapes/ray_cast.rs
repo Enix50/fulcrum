@@ -107,6 +107,8 @@ impl Shape {
             Shape::Plane(s) => cast_plane(*s, body, position, rotation, ray, collector),
             Shape::Capsule(s) => cast_capsule(*s, body, position, rotation, ray, collector),
             Shape::ConvexHull(s) => cast_convex_hull(*s, body, position, rotation, ray, collector),
+            // Compound раскрывается только из PhysicsSystem, где есть store.
+            Shape::StaticCompound(_) => false,
         }
     }
 }

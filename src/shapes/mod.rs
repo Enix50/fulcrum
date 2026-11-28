@@ -11,6 +11,7 @@ pub mod plane_shape;
 pub mod ray_cast;
 pub mod shape;
 pub mod sphere_shape;
+pub mod static_compound_shape;
 
 pub use box_shape::BoxShape;
 pub use capsule_shape::CapsuleShape;
@@ -20,3 +21,6 @@ pub use plane_shape::PlaneShape;
 pub use ray_cast::{AnyHitCollector, ClosestHitCollector, Ray, RayCastCollector, RayCastHit};
 pub use shape::{Shape, ShapeType};
 pub use sphere_shape::SphereShape;
+pub use static_compound_shape::{
+    CompoundChild, StaticCompoundShape, StaticCompoundStore, SubShapeId, MAX_COMPOUND_CHILDREN,
+};

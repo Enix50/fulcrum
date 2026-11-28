@@ -11,7 +11,9 @@
 //! тегу формы на слот: `0` — нет, `1` — box (3×i64 half_extents), `2` — sphere
 //! (i64 radius), `3` — plane (3×i64 normal, i64 constant, i64 half_extent),
 //! `4` — capsule (i64 half_height, i64 radius), `5` — hull (u32 count, 3×i64 на
-//! точку), после чего `u32 len` и байты `StateRecorder` из `PhysicsSystem`.
+//! точку), `6` — compound (u32 count, затем для каждого ребёнка: тег формы,
+//! 3×i64 translation, 4×i64 rotation и payload формы), после чего `u32 len` и
+//! байты `StateRecorder` из `PhysicsSystem`.
 //! Рядом пишется текстовый файл для визуального осмотра позиций.
 //!
 //! Дополнительные переменные:
@@ -24,8 +26,8 @@
 
 use fulcrum::recorder::{SaveState, StateRecorder};
 use fulcrum::{
-	BodyCreationSettings, BoxShape, CapsuleShape, ConvexHullShape, Fixed, PhysicsSystem, PlaneShape,
-	Shape, SphereShape, Vec3,
+	BodyCreationSettings, BoxShape, CapsuleShape, CompoundChild, ConvexHullShape, Fixed,
+	PhysicsSystem, PlaneShape, Quat, Shape, SphereShape, Vec3,
 };
 
 const MAGIC: &[u8; 12] = b"FULCRUM_SNAP";
@@ -53,7 +55,46 @@ impl<'a> Cursor<'a> {
 	}
 }
 
-fn decode(path: &str) -> (Vec<Option<Shape>>, Vec<u8>) {
+/// Форма из снимка: обычная или compound, который нужно сначала положить в store.
+enum ShapeSpec {
+	Plain(Shape),
+	Compound(Vec<CompoundChild>),
+}
+
+fn decode_shape(c: &mut Cursor<'_>, allow_compound: bool) -> Option<ShapeSpec> {
+	let plain = |shape: Shape| Some(ShapeSpec::Plain(shape));
+	match c.u8() {
+		0 => None,
+		1 => plain(BoxShape::new(c.vec3()).into()),
+		2 => plain(SphereShape::new(c.fixed()).into()),
+		3 => plain(PlaneShape::new(c.vec3(), c.fixed(), c.fixed()).into()),
+		4 => plain(CapsuleShape::new(c.fixed(), c.fixed()).into()),
+		5 => {
+			let n = c.u32() as usize;
+			let points: Vec<_> = (0..n).map(|_| c.vec3()).collect();
+			plain(ConvexHullShape::new(&points).into())
+		}
+		6 => {
+			assert!(allow_compound, "вложенные compound в снимке не поддерживаются");
+			let n = c.u32() as usize;
+			let mut children = Vec::with_capacity(n);
+			for _ in 0..n {
+				let shape = match decode_shape(c, false) {
+					Some(ShapeSpec::Plain(s)) => s,
+					Some(ShapeSpec::Compound(_)) => unreachable!(),
+					None => panic!("compound: пустой ребёнок"),
+				};
+				let translation = c.vec3();
+				let rotation = Quat::new(c.fixed(), c.fixed(), c.fixed(), c.fixed());
+				children.push(CompoundChild::new(shape, translation, rotation));
+			}
+			Some(ShapeSpec::Compound(children))
+		}
+		tag => panic!("неизвестный тег формы {tag}"),
+	}
+}
+
+fn decode(path: &str) -> (Vec<Option<ShapeSpec>>, Vec<u8>) {
 	let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("снимок {path}: {e}"));
 	let mut c = Cursor { bytes: &bytes, pos: 0 };
 	assert_eq!(c.take(MAGIC.len()), MAGIC, "не снимок fulcrum");
@@ -61,19 +102,7 @@ fn decode(path: &str) -> (Vec<Option<Shape>>, Vec<u8>) {
 	let slots = c.u32() as usize;
 	let mut shapes = Vec::with_capacity(slots);
 	for _ in 0..slots {
-		shapes.push(match c.u8() {
-			0 => None,
-			1 => Some(BoxShape::new(c.vec3()).into()),
-			2 => Some(SphereShape::new(c.fixed()).into()),
-			3 => Some(PlaneShape::new(c.vec3(), c.fixed(), c.fixed()).into()),
-			4 => Some(CapsuleShape::new(c.fixed(), c.fixed()).into()),
-			5 => {
-				let n = c.u32() as usize;
-				let points: Vec<_> = (0..n).map(|_| c.vec3()).collect();
-				Some(ConvexHullShape::new(&points).into())
-			}
-			tag => panic!("неизвестный тег формы {tag}"),
-		});
+		shapes.push(decode_shape(&mut c, true));
 	}
 	let len = c.u32() as usize;
 	let state = c.take(len).to_vec();
@@ -83,7 +112,7 @@ fn decode(path: &str) -> (Vec<Option<Shape>>, Vec<u8>) {
 
 /// Возвращает хеш состояния и выборку траектории для сравнения двух реплеев.
 fn replay(
-	shapes: &[Option<Shape>],
+	shapes: &[Option<ShapeSpec>],
 	state: &[u8],
 	steps: usize,
 	trace_body: usize,
@@ -92,8 +121,13 @@ fn replay(
 	trace_contacts: bool,
 ) -> (u64, Vec<(usize, Vec3, Fixed, Fixed)>) {
 	let mut w = PhysicsSystem::new();
-	for shape in shapes {
-		w.create_body(&BodyCreationSettings { shape: *shape, ..Default::default() });
+	for spec in shapes {
+		let shape = match spec {
+			None => None,
+			Some(ShapeSpec::Plain(s)) => Some(*s),
+			Some(ShapeSpec::Compound(children)) => Some(w.create_static_compound(children).into()),
+		};
+		w.create_body(&BodyCreationSettings { shape, ..Default::default() });
 	}
 	let mut recorder = StateRecorder::with_capacity(state.len());
 	recorder.write_bytes(state);

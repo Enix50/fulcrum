@@ -9,7 +9,10 @@ use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::vec3::Vec3;
 
-use super::{BoxShape, CapsuleShape, ConvexHullShape, ConvexShape, PlaneShape, SphereShape};
+use super::{
+    BoxShape, CapsuleShape, ConvexHullShape, ConvexShape, PlaneShape, SphereShape,
+    StaticCompoundShape,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ShapeType {
@@ -19,6 +22,7 @@ pub enum ShapeType {
     // Новые типы только в конец: дискриминант участвует в StableHash.
     Capsule = 3,
     ConvexHull = 4,
+    StaticCompound = 5,
 }
 
 impl StableHash for ShapeType {
@@ -35,6 +39,7 @@ pub enum Shape {
     Plane(PlaneShape),
     Capsule(CapsuleShape),
     ConvexHull(ConvexHullShape),
+    StaticCompound(StaticCompoundShape),
 }
 
 impl Shape {
@@ -46,6 +51,7 @@ impl Shape {
             Shape::Plane(_) => ShapeType::Plane,
             Shape::Capsule(_) => ShapeType::Capsule,
             Shape::ConvexHull(_) => ShapeType::ConvexHull,
+            Shape::StaticCompound(_) => ShapeType::StaticCompound,
         }
     }
 
@@ -57,6 +63,7 @@ impl Shape {
             Shape::Plane(s) => s.local_bounds(),
             Shape::Capsule(s) => s.local_bounds(),
             Shape::ConvexHull(s) => s.local_bounds(),
+            Shape::StaticCompound(s) => s.local_bounds(),
         }
     }
 
@@ -68,6 +75,7 @@ impl Shape {
             Shape::Plane(s) => s.world_bounds(position, rotation),
             Shape::Capsule(s) => s.world_bounds(position, rotation),
             Shape::ConvexHull(s) => s.world_bounds(position, rotation),
+            Shape::StaticCompound(s) => s.world_bounds(position, rotation),
         }
     }
 
@@ -79,6 +87,7 @@ impl Shape {
             Shape::Plane(s) => s.inverse_inertia(mass),
             Shape::Capsule(s) => s.inverse_inertia(mass),
             Shape::ConvexHull(s) => s.inverse_inertia(mass),
+            Shape::StaticCompound(s) => s.inverse_inertia(mass),
         }
     }
 
@@ -91,7 +100,7 @@ impl Shape {
             Shape::Sphere(s) => Some(s.support(dir)),
             Shape::Capsule(s) => Some(s.support(dir)),
             Shape::ConvexHull(s) => Some(s.support(dir)),
-            Shape::Plane(_) => None,
+            Shape::Plane(_) | Shape::StaticCompound(_) => None,
         }
     }
 }
@@ -111,6 +120,9 @@ impl From<CapsuleShape> for Shape {
 impl From<ConvexHullShape> for Shape {
     fn from(s: ConvexHullShape) -> Self { Shape::ConvexHull(s) }
 }
+impl From<StaticCompoundShape> for Shape {
+    fn from(s: StaticCompoundShape) -> Self { Shape::StaticCompound(s) }
+}
 
 impl StableHash for Shape {
     #[inline]
@@ -122,6 +134,7 @@ impl StableHash for Shape {
             Shape::Plane(s) => s.stable_hash(h),
             Shape::Capsule(s) => s.stable_hash(h),
             Shape::ConvexHull(s) => s.stable_hash(h),
+            Shape::StaticCompound(s) => s.stable_hash(h),
         }
     }
 }
@@ -137,5 +150,6 @@ mod tests {
         assert_eq!(ShapeType::Plane as u64, 2);
         assert_eq!(ShapeType::Capsule as u64, 3);
         assert_eq!(ShapeType::ConvexHull as u64, 4);
+        assert_eq!(ShapeType::StaticCompound as u64, 5);
     }
 }

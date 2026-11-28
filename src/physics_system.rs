@@ -21,6 +21,7 @@ use crate::narrowphase::manifold::ContactManifold;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
+use crate::shapes::{CompoundChild, StaticCompoundShape, StaticCompoundStore};
 use crate::solver::{ContactConstraintManager, ContactSettings, Islands};
 use crate::vec3::Vec3;
 use crate::{FIXED_DT, FIXED_DT_RAW, MAX_CATCHUP_TICKS};
@@ -60,6 +61,9 @@ pub struct PhysicsSystem {
 	/// Двойной кэш контактов (warm starting). Не входит в state_hash: чисто
 	/// производное состояние, но сохраняется в StateRecorder для реплеев.
 	pub contacts: ContactConstraintManager,
+	/// Дети статических compound-форм. Статическая конфигурация сцены: не
+	/// входит в `state_hash` и не сериализуется в `SaveState`.
+	pub compounds: StaticCompoundStore,
 	/// Накопленная часть реального времени, ещё не превращённая в тики: [0, FIXED_DT).
 	accumulator: Fixed,
 }
@@ -72,12 +76,19 @@ impl PhysicsSystem {
 			dispatch: CollisionDispatch::new(),
 			settings: PhysicsSettings::default(),
 			contacts: ContactConstraintManager::new(),
+			compounds: StaticCompoundStore::new(),
 			accumulator: Fixed::ZERO,
 		}
 	}
 
 	pub fn create_body(&mut self, settings: &crate::body::BodyCreationSettings) -> BodyId {
 		self.bodies.create_body(settings)
+	}
+
+	/// Добавить детей в store и вернуть `Copy`-хендл составной формы.
+	/// Порядок детей фиксирует `SubShapeID` и порядок будущего обхода.
+	pub fn create_static_compound(&mut self, children: &[CompoundChild]) -> StaticCompoundShape {
+		self.compounds.add(children)
 	}
 
 	pub fn destroy_body(&mut self, id: BodyId) {
