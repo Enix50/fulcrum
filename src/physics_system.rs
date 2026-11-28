@@ -15,6 +15,10 @@
 use crate::body::{BodyId, MotionType};
 use crate::body_manager::BodyManager;
 use crate::broad_phase::{BodyPair, BroadPhase};
+use crate::collision_filter::{
+	AcceptAllGroupFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter,
+	GroupFilter, ObjectLayerPairFilter, ObjectVsBroadPhaseLayerFilter,
+};
 use crate::hash::{FNV_OFFSET, StableHash};
 use crate::narrowphase::dispatch::CollisionDispatch;
 use crate::narrowphase::manifold::ContactManifold;
@@ -57,6 +61,11 @@ pub struct PhysicsSystem {
 	pub broad_phase: BroadPhase,
 	/// Таблица парных функций; v1 покрывает box/sphere/plane через swap-обёртки.
 	pub dispatch: CollisionDispatch,
+	/// Фильтры Jolt: вызываются на пару тел до узкой фазы. По умолчанию всё
+	/// разрешено — старые golden-цепочки не зависят от фильтрации.
+	pub object_layer_pair_filter: Box<dyn ObjectLayerPairFilter>,
+	pub object_vs_broad_phase_filter: Box<dyn ObjectVsBroadPhaseLayerFilter>,
+	pub group_filter: Box<dyn GroupFilter>,
 	pub settings: PhysicsSettings,
 	/// Двойной кэш контактов (warm starting). Не входит в state_hash: чисто
 	/// производное состояние, но сохраняется в StateRecorder для реплеев.
@@ -74,6 +83,9 @@ impl PhysicsSystem {
 			bodies: BodyManager::with_capacity(1024),
 			broad_phase: BroadPhase::new(),
 			dispatch: CollisionDispatch::new(),
+			object_layer_pair_filter: Box::new(AcceptAllObjectLayerPairFilter),
+			object_vs_broad_phase_filter: Box::new(AcceptAllObjectVsBroadPhaseLayerFilter),
+			group_filter: Box::new(AcceptAllGroupFilter),
 			settings: PhysicsSettings::default(),
 			contacts: ContactConstraintManager::new(),
 			compounds: StaticCompoundStore::new(),
@@ -89,6 +101,23 @@ impl PhysicsSystem {
 	/// Порядок детей фиксирует `SubShapeID` и порядок будущего обхода.
 	pub fn create_static_compound(&mut self, children: &[CompoundChild]) -> StaticCompoundShape {
 		self.compounds.add(children)
+	}
+
+	/// Заменить фильтр пар object layer. Предикат должен быть симметричным;
+	/// движок дополнительно вызывает его в обе стороны пары.
+	pub fn set_object_layer_pair_filter(&mut self, filter: impl ObjectLayerPairFilter + 'static) {
+		self.object_layer_pair_filter = Box::new(filter);
+	}
+
+	pub fn set_object_vs_broad_phase_filter(
+		&mut self,
+		filter: impl ObjectVsBroadPhaseLayerFilter + 'static,
+	) {
+		self.object_vs_broad_phase_filter = Box::new(filter);
+	}
+
+	pub fn set_group_filter(&mut self, filter: impl GroupFilter + 'static) {
+		self.group_filter = Box::new(filter);
 	}
 
 	pub fn destroy_body(&mut self, id: BodyId) {
@@ -198,12 +227,36 @@ impl PhysicsSystem {
 		}
 	}
 
+	/// Все фильтры пары тела. Как в Jolt, отклонённая пара не попадает ни в
+	/// узкую фазу, ни в пробуждение спящих. Симметричные предикаты (пары слоёв
+	/// и групп) вызываются в обе стороны: BroadPhase канонизирует пары по id,
+	/// а narrow phase — по MotionType/id. Направленный object-vs-broadphase
+	/// вызывается активным телом относительно дерева другой стороны, как в Jolt.
+	fn pair_allowed(&self, pair: BodyPair) -> bool {
+		let a = self.bodies.get(pair.a);
+		let b = self.bodies.get(pair.b);
+		let (query, target) = if a.is_static() && !b.is_static() {
+			(b, a)
+		} else if b.is_static() && !a.is_static() {
+			(a, b)
+		} else {
+			(a, b)
+		};
+		self.object_layer_pair_filter.should_collide(a.object_layer, b.object_layer)
+			&& self.object_layer_pair_filter.should_collide(b.object_layer, a.object_layer)
+			&& self.object_vs_broad_phase_filter
+				.should_collide(query.object_layer, self.broad_phase.layer_of(target))
+			&& self.group_filter.can_collide(a.collision_group, b.collision_group)
+			&& self.group_filter.can_collide(b.collision_group, a.collision_group)
+	}
+
 	/// Пробуждение по бродфазе: спящее динамическое тело, пересекающее активное,
 	/// просыпается до узкой фазы. Порядок пар детерминирован.
 	fn wake_from_broadphase(&mut self) {
 		let refs: Vec<_> = self.bodies.iter().collect();
 		let mut pairs = Vec::new();
 		self.broad_phase.find_pairs_with_margin(&refs, self.settings.speculative_contact_distance, &mut pairs);
+		pairs.retain(|&pair| self.pair_allowed(pair));
 		for pair in pairs {
 			let a_active = self.bodies.get(pair.a).is_active;
 			let b_active = self.bodies.get(pair.b).is_active;
@@ -291,10 +344,12 @@ impl PhysicsSystem {
 		}
 	}
 
-	/// Пары кандидатов на narrow phase (бродфаза за шаг).
+	/// Пары кандидатов на narrow phase (бродфаза за шаг). Отклонённые фильтрами
+	/// пары здесь уже отсутствуют: их не видит ни солвер, ни слушатели контактов.
 	pub fn collect_pairs(&self, out: &mut Vec<BodyPair>) {
 		let refs: Vec<_> = self.bodies.iter().collect();
 		self.broad_phase.find_colliding_pairs(&refs, out);
+		out.retain(|&pair| self.pair_allowed(pair));
 	}
 
 	/// Хеш состояния мира — хеш-цепочки детерминизма (Jolt: DeterminismLog).

@@ -39,6 +39,7 @@ pub mod vec3;
 pub mod quat;
 pub mod mat44;
 pub mod aabox;
+pub mod collision_filter; // --- Фаза 5: фильтры коллизий ---
 pub mod shapes; // --- Фаза 2: формы коллизий ---
 pub mod narrowphase; // --- Фаза 2: контакты ---
 pub mod solver; // --- Фаза 2: солвер и острова ---
@@ -70,5 +71,10 @@ pub use body_manager::BodyManager;
 pub use broad_phase::{
 	BodyPair, BroadPhase, BroadPhaseLayer, BroadPhaseLayerInterface, BroadPhaseSettings,
 	DefaultBroadPhaseLayerInterface,
+};
+pub use collision_filter::{
+	AcceptAllGroupFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter,
+	CollisionGroup, GroupFilter, GroupFilterTable, ObjectLayerPairFilter,
+	ObjectLayerPairFilterTable, ObjectVsBroadPhaseLayerFilter,
 };
 pub use physics_system::{PhysicsSettings, PhysicsSystem};

@@ -9,6 +9,7 @@
 //! это модульная видимость. TODO(phase8): вернуться при параллелизме.
 
 use crate::aabox::AABox;
+use crate::collision_filter::CollisionGroup;
 use crate::hash::StableHash;
 use crate::prim::Fixed;
 use crate::quat::Quat;
@@ -104,6 +105,8 @@ pub struct BodyCreationSettings {
 	/// Форма тела: если Some, bounds и инерция берутся из неё (Jolt: Settings → Shape).
 	pub shape: Option<Shape>,
 	pub object_layer: u16,
+	/// Группа для `GroupFilter`. По умолчанию INVALID — сталкивается со всеми.
+	pub collision_group: CollisionGroup,
 }
 
 impl Default for BodyCreationSettings {
@@ -118,6 +121,7 @@ impl Default for BodyCreationSettings {
 			bounds: AABox::zero(),
 			shape: None,
 			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		}
 	}
 }
@@ -256,6 +260,10 @@ pub struct Body {
 	pub id: BodyId,
 	pub motion_type: MotionType,
 	pub object_layer: u16,
+	/// Группа для `GroupFilter`. Как и форма, относится к статической
+	/// конфигурации сцены: не входит в `StableHash` и `SaveState`, поэтому
+	/// формат FCL1 и golden-хеши остаются прежними.
+	pub collision_group: CollisionGroup,
 	/// Форма (box/sphere/plane). Статичные данные, в хеш состояния не входят.
 	pub shape: Option<Shape>,
 	/// Позиция центра масс (v0: совпадает с origin).
@@ -318,6 +326,7 @@ impl Body {
 			id,
 			motion_type: settings.motion_type,
 			object_layer: settings.object_layer,
+			collision_group: settings.collision_group,
 			shape: settings.shape,
 			position: settings.position,
 			rotation: settings.rotation,

@@ -54,9 +54,9 @@ fn sphere_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
 fn box_capsule(a: &Body, b: &Body) -> Option<ContactManifold> {
     capsule_box_manifold(b, a).map(flip_manifold)
 }
-/// Временное тело для ребёнка compound. `id` и `object_layer` берутся от
-/// родителя: солвер ищет тела по `m.a`/`m.b`, а под-форма — это часть того же
-/// тела, а не самостоятельный объект. В `motion` геометрия не нуждается.
+/// Временное тело для ребёнка compound. `id`, `object_layer` и `collision_group`
+/// берутся от родителя: солвер ищет тела по `m.a`/`m.b`, а под-форма — это часть
+/// того же тела, а не самостоятельный объект. В `motion` геометрия не нуждается.
 fn child_body(parent: &Body, child: &CompoundChild) -> Body {
     let position = child.world_position(parent.position, parent.rotation);
     let rotation = child.world_rotation(parent.rotation);
@@ -64,6 +64,7 @@ fn child_body(parent: &Body, child: &CompoundChild) -> Body {
         id: parent.id,
         motion_type: MotionType::Static,
         object_layer: parent.object_layer,
+        collision_group: parent.collision_group,
         shape: Some(child.shape),
         position,
         rotation,
