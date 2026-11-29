@@ -1,9 +1,13 @@
 //! RayCast v1: аналитические cast для box/sphere/plane/capsule и Jolt-паттерн Collector.
-//! Направление луча должно быть единичным (проверяется в debug); `distance`
-//! измеряется в метрах, а не в доле вектора направления, как в Jolt f32 API.
+//! Направление луча обязано быть единичным с допуском 4 ulp во всех профилях;
+//! `distance` измеряется в метрах, а не в доле вектора направления, как в Jolt f32 API.
 
 use crate::aabox::AABox;
 use crate::body::BodyId;
+use crate::collision_filter::{
+    AcceptAllBodyFilter, AcceptAllBroadPhaseLayerFilter, AcceptAllObjectLayerFilter, BodyFilter,
+    BroadPhaseLayerFilter, ObjectLayerFilter,
+};
 use crate::hash::StableHash;
 use crate::physics_system::PhysicsSystem;
 use crate::prim::Fixed;
@@ -23,11 +27,18 @@ pub struct Ray {
 
 impl Ray {
     pub fn new(origin: Vec3, direction: Vec3, max_distance: Fixed) -> Self {
-        debug_assert!(
-            (direction.length_squared() - Fixed::ONE).abs() <= Fixed::from_int(4),
-            "Ray: direction должна быть единичной"
+        assert!(
+            (direction.length_squared() - Fixed::ONE).abs() <= Fixed::from_raw(4),
+            "Ray: direction должна быть единичной с допуском 4 ulp"
         );
-        debug_assert!(max_distance >= Fixed::ZERO, "Ray: отрицательная дистанция");
+        assert!(max_distance >= Fixed::ZERO, "Ray: отрицательная дистанция");
+        Self { origin, direction, max_distance }
+    }
+
+    /// Для внутреннего поворота уже проверенного луча: поворот может дать
+    /// больше 4 ulp за счёт дрейфа normalize, но физически луч остаётся unit.
+    #[inline]
+    fn rotated(origin: Vec3, direction: Vec3, max_distance: Fixed) -> Self {
         Self { origin, direction, max_distance }
     }
 }
@@ -463,7 +474,7 @@ fn cast_static_compound(
     collector: &mut dyn RayCastCollector,
 ) -> bool {
     let inv = rotation.conjugate();
-    let local_ray = Ray::new(
+    let local_ray = Ray::rotated(
         inv.rotate_vec3(ray.origin - position),
         inv.rotate_vec3(ray.direction),
         ray.max_distance,
@@ -518,7 +529,7 @@ where
     let inv = rotation.conjugate();
     let local_origin = inv.rotate_vec3(ray.origin - position);
     let local_dir = inv.rotate_vec3(ray.direction);
-    let local_ray = Ray::new(local_origin, local_dir, ray.max_distance);
+    let local_ray = Ray::rotated(local_origin, local_dir, ray.max_distance);
     let mut hits = Vec::new();
 
     for (triangle, sub_id) in triangles {
@@ -610,12 +621,74 @@ fn cast_height_field(
     cast_triangles(triangles, body, position, rotation, ray, collector)
 }
 
+/// Внутренний collector: собирает все hit'ы до сортировки, чтобы `AnyHit`
+/// гарантированно получил ближайший, а не первый по порядку слотов.
+struct VecRayCollector<'a> {
+    hits: &'a mut Vec<RayCastHit>,
+}
+
+impl RayCastCollector for VecRayCollector<'_> {
+    #[inline]
+    fn add_hit(&mut self, hit: RayCastHit) -> bool {
+        self.hits.push(hit);
+        true
+    }
+}
+
 impl PhysicsSystem {
-    /// Обход всех тел в детерминированном порядке слотов BodyManager.
+    /// Обход кандидатов broad phase с query-фильтрами по умолчанию.
     pub fn cast_ray(&self, ray: Ray, collector: &mut impl RayCastCollector) -> bool {
+        self.cast_ray_filtered(
+            ray,
+            &AcceptAllObjectLayerFilter,
+            &AcceptAllBroadPhaseLayerFilter,
+            &AcceptAllBodyFilter,
+            collector,
+        )
+    }
+
+    /// Jolt-style `NarrowPhaseQuery::RayCast`: AABB-отсечение через broad phase,
+    /// фильтры уровня тела, затем детерминированный порядок hit'ов
+    /// `(distance, BodyId, sub_shape_id)`. collector по-прежнему может
+    /// остановить обход, но уже на отсортированном потоке.
+    pub fn cast_ray_filtered(
+        &self,
+        ray: Ray,
+        object_filter: &dyn ObjectLayerFilter,
+        bp_filter: &dyn BroadPhaseLayerFilter,
+        body_filter: &dyn BodyFilter,
+        collector: &mut impl RayCastCollector,
+    ) -> bool {
+        let refs: Vec<_> = self.bodies.iter().collect();
+        let end = ray.origin + ray.direction * ray.max_distance;
+        let swept = AABox::new(ray.origin.min(end), ray.origin.max(end));
+        let mut ids = Vec::new();
+        self.broad_phase.intersect_aabb_filtered(
+            &swept, &refs, &mut ids, bp_filter, object_filter, body_filter,
+        );
+
         let stores = ShapeStores::new(&self.compounds, &self.meshes, &self.height_fields);
-        for body in self.bodies.iter() {
-            if !body.shape.cast_ray_in(stores, body.id, body.position, body.rotation, ray, collector) {
+        let mut hits = Vec::new();
+        {
+            let mut sink = VecRayCollector { hits: &mut hits };
+            for id in ids {
+                let body = self.bodies.get(id);
+                if ray_aabb_entry(ray, body.world_bounds).is_none() {
+                    continue;
+                }
+                if !body.shape.cast_ray_in(stores, body.id, body.position, body.rotation, ray, &mut sink) {
+                    break;
+                }
+            }
+        }
+        hits.sort_by_key(|hit| (
+            hit.distance.raw(),
+            hit.body.index(),
+            hit.body.raw(),
+            hit.sub_shape_id.raw(),
+        ));
+        for hit in hits {
+            if !collector.add_hit(hit) {
                 return false;
             }
         }

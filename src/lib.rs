@@ -55,8 +55,8 @@ pub use body::{Body, BodyCreationSettings, BodyId, MotionProperties, MotionType}
 pub use body_manager::BodyManager;
 pub use broad_phase::{BodyPair, BroadPhase, BroadPhaseLayer, BroadPhaseLayerInterface, BroadPhaseSettings, DefaultBroadPhaseLayerInterface};
 pub use collision_filter::{
-	AcceptAllGroupFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter, CollisionGroup, GroupFilter, GroupFilterTable, ObjectLayerPairFilter, ObjectLayerPairFilterTable,
-	ObjectVsBroadPhaseLayerFilter,
+	AcceptAllBodyFilter, AcceptAllBroadPhaseLayerFilter, AcceptAllGroupFilter, AcceptAllObjectLayerFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter, BodyFilter,
+	BroadPhaseLayerFilter, CollisionGroup, GroupFilter, GroupFilterTable, ObjectLayerFilter, ObjectLayerPairFilter, ObjectLayerPairFilterTable, ObjectVsBroadPhaseLayerFilter,
 };
 pub use mat44::Mat44;
 pub use narrowphase::{

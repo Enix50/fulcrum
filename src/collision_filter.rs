@@ -1,13 +1,14 @@
-//! Фильтры коллизий по образцу Jolt 5.5.1: ObjectLayerPairFilter,
-//! ObjectVsBroadPhaseLayerFilter и CollisionGroup/GroupFilter.
+//! Фильтры коллизий по образцу Jolt 5.7.0: ObjectLayerPairFilter,
+//! ObjectVsBroadPhaseLayerFilter, query-фильтры и CollisionGroup/GroupFilter.
 //!
-//! Все фильтры вызываются один раз на пару тел до narrow phase. Пары,
-//! отклонённые здесь, не попадают ни в `collect_pairs()`, ни в пробуждение
-//! спящих тел (Jolt: `QuadTree.cpp`, `Body.inl::sFindCollidingPairsCanCollide`).
-//! Предикаты обязаны быть симметричными: движок вызывает их в обе стороны,
-//! чтобы канонический порядок пары не влиял на результат.
+//! Парные фильтры вызываются один раз на каноническую пару до narrow phase.
+//! Пары, отклонённые здесь, не попадают ни в `collect_pairs()`, ни в
+//! пробуждение спящих тел (Jolt: `QuadTree.cpp`,
+//! `Body.inl::sFindCollidingPairsCanCollide`). Предикаты обязаны быть
+//! симметричными: канонический порядок пары не должен влиять на результат.
 
 use crate::broad_phase::BroadPhaseLayer;
+use crate::body::BodyId;
 use crate::recorder::{SaveState, StateError, StateRecorder};
 
 /// `JPH::ObjectLayerPairFilter`: решает, могут ли два object layer сталкиваться.
@@ -94,6 +95,47 @@ impl ObjectVsBroadPhaseLayerFilter for AcceptAllObjectVsBroadPhaseLayerFilter {
     fn should_collide(&self, _: u16, _: BroadPhaseLayer) -> bool {
         true
     }
+}
+
+/// `JPH::ObjectLayerFilter` для одиночного тела в query. Отличается от
+/// `ObjectLayerPairFilter`: здесь проверяется слой кандидата, а не пара.
+pub trait ObjectLayerFilter {
+	fn should_collide(&self, object_layer: u16) -> bool;
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct AcceptAllObjectLayerFilter;
+
+impl ObjectLayerFilter for AcceptAllObjectLayerFilter {
+	#[inline]
+	fn should_collide(&self, _: u16) -> bool { true }
+}
+
+/// `JPH::BroadPhaseLayerFilter` для запроса: отсекает целые деревья.
+pub trait BroadPhaseLayerFilter {
+	fn should_collide(&self, layer: BroadPhaseLayer) -> bool;
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct AcceptAllBroadPhaseLayerFilter;
+
+impl BroadPhaseLayerFilter for AcceptAllBroadPhaseLayerFilter {
+	#[inline]
+	fn should_collide(&self, _: BroadPhaseLayer) -> bool { true }
+}
+
+/// `JPH::BodyFilter` для запроса. В Jolt это BodyID, а не pair filter:
+/// group-правило требует двух тел и к одиночному cast не применяется.
+pub trait BodyFilter {
+	fn should_collide(&self, id: BodyId) -> bool;
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct AcceptAllBodyFilter;
+
+impl BodyFilter for AcceptAllBodyFilter {
+	#[inline]
+	fn should_collide(&self, _: BodyId) -> bool { true }
 }
 
 /// `JPH::CollisionGroup`: group id объединяет тела (например, цепочку),

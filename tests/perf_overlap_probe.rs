@@ -78,3 +78,40 @@ fn fully_overlapping_pairs_advance_timing() {
     probe("sphere/capsule", sphere(), capsule());
     probe("box/capsule", cube(), capsule());
 }
+
+/// Блок 3 аудита: 100 тел обходят порог small-scene (64) и нагружают сам
+/// quadtree, а не brute-force fallback. Зонд печатает время поиска пар.
+#[test]
+fn quadtree_pair_search_timing() {
+    let mut world = PhysicsSystem::new();
+    for index in 0..100 {
+        let col = (index % 10) as f64;
+        let row = (index / 10) as f64;
+        world.create_body(&BodyCreationSettings {
+            motion_type: if index % 17 == 0 { MotionType::Static } else { MotionType::Dynamic },
+            position: Vec3::new(
+                Fixed::from_f64(col * 1.0),
+                Fixed::ZERO,
+                Fixed::from_f64(row * 1.0),
+            ),
+            mass: Fixed::ONE,
+            shape: cube(),
+            rotation: Quat::identity(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
+        });
+    }
+
+    let started = Instant::now();
+    let mut pairs = Vec::new();
+    world.collect_pairs(&mut pairs);
+    let elapsed = started.elapsed();
+    println!(
+        "quadtree: pairs={}, time={:.3} ms",
+        pairs.len(),
+        ms(elapsed)
+    );
+    assert!(!pairs.is_empty(), "дерево должно вернуть хотя бы одну пару");
+}

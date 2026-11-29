@@ -14,8 +14,11 @@
 
 use crate::body::{Body, BodyId, MotionType};
 use crate::body_manager::BodyManager;
-use crate::broad_phase::{BodyPair, BroadPhase};
-use crate::collision_filter::{AcceptAllGroupFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter, GroupFilter, ObjectLayerPairFilter, ObjectVsBroadPhaseLayerFilter};
+use crate::broad_phase::{BodyPair, BroadPhase, BroadPhaseLayerInterface};
+use crate::collision_filter::{
+	AcceptAllBodyFilter, AcceptAllBroadPhaseLayerFilter, AcceptAllGroupFilter, AcceptAllObjectLayerFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter, BodyFilter,
+	BroadPhaseLayerFilter, GroupFilter, ObjectLayerFilter, ObjectLayerPairFilter, ObjectVsBroadPhaseLayerFilter,
+};
 use crate::hash::{FNV_OFFSET, StableHash};
 use crate::narrowphase::dispatch::CollisionDispatch;
 use crate::narrowphase::manifold::ContactManifold;
@@ -143,27 +146,69 @@ impl PhysicsSystem {
 		self.group_filter = Box::new(filter);
 	}
 
+	/// Заменить отображение тела в broad-phase слой. Как и остальные фильтры,
+	/// это статическая конфигурация сцены: не входит в `state_hash` и снимок.
+	pub fn set_broad_phase_layer_interface(&mut self, interface: impl BroadPhaseLayerInterface + 'static) {
+		self.broad_phase.set_layer_interface(interface);
+	}
+
+	/// Явное уведомление о смене формы: пересчёт bounds и инвалидация кэша
+	/// контактов (Jolt `NotifyShapeChanged` → `InvalidateContactCacheForBody`).
+	pub fn notify_shape_changed(&mut self, id: BodyId) {
+		let body = self.bodies.get_mut(id);
+		body.local_bounds = body.shape.local_bounds();
+		body.world_bounds = body.compute_world_bounds();
+		self.contacts.invalidate_body(id);
+	}
+
 	pub fn destroy_body(&mut self, id: BodyId) {
 		self.bodies.destroy_body(id);
 		self.contacts.drop_body(id);
 	}
 
 	/// Jolt `NarrowPhaseQuery::CastShape` (`NarrowPhaseQuery.cpp:312-386`) в
-	/// узком первом срезе: sweep сферы по sphere/box/plane. Broad phase —
-	/// детерминированный обход AABB всех тел в порядке `BodyId::raw`, с тем же
-	/// early-out, что у Jolt `CastShapeCollector::GetEarlyOutFraction`.
+	/// узком первом срезе: sweep сферы по sphere/box/plane. Кандидаты приходят
+	/// из broad phase с query-фильтрами; hits сортируются по
+	/// `GetEarlyOutFraction()` и `BodyId`, затем подаются collector'у.
 	/// Возвращает `false`, если collector остановил обход.
 	pub fn cast_shape(&self, cast: ShapeCast, settings: ShapeCastSettings, collector: &mut dyn ShapeCastCollector) -> bool {
-		let bounds = cast.world_bounds();
-		let mut ids: Vec<BodyId> = self.bodies.iter().filter(|body| body.world_bounds.intersects(&bounds)).map(|body| body.id).collect();
-		ids.sort_unstable_by_key(|id| id.raw());
+		self.cast_shape_filtered(
+			cast,
+			settings,
+			&AcceptAllObjectLayerFilter,
+			&AcceptAllBroadPhaseLayerFilter,
+			&AcceptAllBodyFilter,
+			collector,
+		)
+	}
+
+	/// Версия с фильтрами запроса уровня тела: Jolt `ObjectLayerFilter`,
+	/// `BroadPhaseLayerFilter` и `BodyFilter`. Group filter к одиночному cast
+	/// не применяется — для него нужна пара тел.
+	pub fn cast_shape_filtered(
+		&self,
+		cast: ShapeCast,
+		settings: ShapeCastSettings,
+		object_filter: &dyn ObjectLayerFilter,
+		bp_filter: &dyn BroadPhaseLayerFilter,
+		body_filter: &dyn BodyFilter,
+		collector: &mut dyn ShapeCastCollector,
+	) -> bool {
+		let refs: Vec<_> = self.bodies.iter().collect();
+		let mut ids = Vec::new();
+		self.broad_phase.intersect_aabb_filtered(
+			&cast.world_bounds(), &refs, &mut ids, bp_filter, object_filter, body_filter,
+		);
+		let mut hits = Vec::new();
 		for id in ids {
-			let body = self.bodies.get(id);
-			let early_out = collector.early_out_fraction();
-			if let Some(hit) = cast_sphere_vs_body(&cast, body, settings, early_out) {
-				if !collector.add_hit(hit) {
-					return false;
-				}
+			if let Some(hit) = cast_sphere_vs_body(&cast, self.bodies.get(id), settings, Fixed::MAX) {
+				hits.push(hit);
+			}
+		}
+		hits.sort_by_key(|hit| (hit.early_out_fraction().raw(), hit.body_id.index(), hit.body_id.raw()));
+		for hit in hits {
+			if !collector.add_hit(hit) {
+				return false;
 			}
 		}
 		true
@@ -287,35 +332,25 @@ impl PhysicsSystem {
 		}
 	}
 
-	/// Все фильтры пары тела. Как в Jolt, отклонённая пара не попадает ни в
-	/// узкую фазу, ни в пробуждение спящих. Симметричные предикаты (пары слоёв
-	/// и групп) вызываются в обе стороны: BroadPhase канонизирует пары по id,
-	/// а narrow phase — по MotionType/id. Направленный object-vs-broadphase
-	/// вызывается активным телом относительно дерева другой стороны, как в Jolt.
-	fn pair_allowed(&self, pair: BodyPair) -> bool {
-		let a = self.bodies.get(pair.a);
-		let b = self.bodies.get(pair.b);
-		let (query, target) = if a.is_static() && !b.is_static() {
-			(b, a)
-		} else if b.is_static() && !a.is_static() {
-			(a, b)
-		} else {
-			(a, b)
-		};
-		self.object_layer_pair_filter.should_collide(a.object_layer, b.object_layer)
-			&& self.object_layer_pair_filter.should_collide(b.object_layer, a.object_layer)
-			&& self.object_vs_broad_phase_filter.should_collide(query.object_layer, self.broad_phase.layer_of(target))
-			&& self.group_filter.can_collide(a.collision_group, b.collision_group)
-			&& self.group_filter.can_collide(b.collision_group, a.collision_group)
+	/// Единая точка поиска пар: фильтры теперь работают внутри broad phase,
+	/// до генерации пары, и вызываются один раз на каноническую пару.
+	fn find_pairs(&self, margin: Fixed, out: &mut Vec<BodyPair>) {
+		let refs: Vec<_> = self.bodies.iter().collect();
+		self.broad_phase.find_pairs_with_margin_filtered(
+			&refs,
+			margin,
+			out,
+			self.object_layer_pair_filter.as_ref(),
+			self.object_vs_broad_phase_filter.as_ref(),
+			self.group_filter.as_ref(),
+		);
 	}
 
 	/// Пробуждение по бродфазе: спящее динамическое тело, пересекающее активное,
 	/// просыпается до узкой фазы. Порядок пар детерминирован.
 	fn wake_from_broadphase(&mut self) {
-		let refs: Vec<_> = self.bodies.iter().collect();
 		let mut pairs = Vec::new();
-		self.broad_phase.find_pairs_with_margin(&refs, self.settings.speculative_contact_distance, &mut pairs);
-		pairs.retain(|&pair| self.pair_allowed(pair));
+		self.find_pairs(self.settings.speculative_contact_distance, &mut pairs);
 		for pair in pairs {
 			let a_active = self.bodies.get(pair.a).is_active;
 			let b_active = self.bodies.get(pair.b).is_active;
@@ -480,18 +515,14 @@ impl PhysicsSystem {
 	/// Пары кандидатов на narrow phase (бродфаза за шаг). Отклонённые фильтрами
 	/// пары здесь уже отсутствуют: их не видит ни солвер, ни слушатели контактов.
 	pub fn collect_pairs(&self, out: &mut Vec<BodyPair>) {
-		let refs: Vec<_> = self.bodies.iter().collect();
-		self.broad_phase.find_colliding_pairs(&refs, out);
-		out.retain(|&pair| self.pair_allowed(pair));
+		self.find_pairs(Fixed::ZERO, out);
 	}
 
 	/// Те же пары, но с расширением bounds на `margin` — вход для sparse
 	/// speculative contacts. Порядок и фильтры полностью совпадают с обычным
 	/// `collect_pairs`, меняется только зазор broad-phase.
 	pub fn collect_pairs_with_margin(&self, margin: Fixed, out: &mut Vec<BodyPair>) {
-		let refs: Vec<_> = self.bodies.iter().collect();
-		self.broad_phase.find_pairs_with_margin(&refs, margin, out);
-		out.retain(|&pair| self.pair_allowed(pair));
+		self.find_pairs(margin, out);
 	}
 
 	/// Хеш состояния мира — хеш-цепочки детерминизма (Jolt: DeterminismLog).

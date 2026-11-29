@@ -1,10 +1,13 @@
 //! Фаза 5: фильтры коллизий Jolt. Отклонённая пара не попадает ни в пары
 //! бродфазы, ни в пробуждение, ни в многообразия compound-детей.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use fulcrum::{
     BodyCreationSettings, BodyId, BoxShape, BroadPhaseLayer, CollisionGroup, CompoundChild, Fixed,
-    GroupFilterTable, MotionType, ObjectLayerPairFilterTable, ObjectVsBroadPhaseLayerFilter,
-    PhysicsSystem, Quat, Shape, SphereShape, Vec3,
+    GroupFilter, GroupFilterTable, MotionType, ObjectLayerPairFilter, ObjectLayerPairFilterTable,
+    ObjectVsBroadPhaseLayerFilter, PhysicsSystem, Quat, Shape, SphereShape, Vec3,
 };
 
 fn overlapping_pair(
@@ -33,7 +36,7 @@ fn overlapping_pair(
 fn pair_exists(world: &PhysicsSystem, a: BodyId, b: BodyId) -> bool {
     let mut pairs = Vec::new();
     world.collect_pairs(&mut pairs);
-    pairs.iter().any(|p| p.a == a && p.b == b)
+    pairs.iter().any(|p| (p.a == a && p.b == b) || (p.a == b && p.b == a))
 }
 
 #[test]
@@ -193,7 +196,7 @@ fn filtered_compound_pair_emits_no_manifolds() {
     world.set_object_layer_pair_filter(table);
     let manifolds = world.collect_manifolds();
     assert_eq!(manifolds.len(), 1);
-    assert_eq!(manifolds[0].a, compound);
+    assert_eq!(manifolds[0].a, compound, "канон блока 3: Static первее Dynamic");
     assert_eq!(manifolds[0].b, sphere);
 }
 
@@ -209,4 +212,47 @@ fn collision_group_is_static_configuration_not_part_of_state_hash() {
         hash_of(CollisionGroup::new(7, 1)),
         "группа не должна сдвигать golden-хеш тела"
     );
+}
+
+#[test]
+fn symmetric_filters_are_called_once_per_canonical_pair() {
+    struct Counting {
+        calls: Rc<Cell<usize>>,
+    }
+
+    impl ObjectLayerPairFilter for Counting {
+        fn should_collide(&self, _: u16, _: u16) -> bool {
+            self.calls.set(self.calls.get() + 1);
+            true
+        }
+    }
+
+    impl GroupFilter for Counting {
+        fn can_collide(&self, _: CollisionGroup, _: CollisionGroup) -> bool {
+            self.calls.set(self.calls.get() + 1);
+            true
+        }
+    }
+
+    impl ObjectVsBroadPhaseLayerFilter for Counting {
+        fn should_collide(&self, _: u16, _: BroadPhaseLayer) -> bool {
+            self.calls.set(self.calls.get() + 1);
+            true
+        }
+    }
+
+    let mut world = PhysicsSystem::new();
+    let (a, b) = overlapping_pair(&mut world, 0, 1, CollisionGroup::INVALID, CollisionGroup::INVALID);
+    let pair_calls = Rc::new(Cell::new(0));
+    let directed_calls = Rc::new(Cell::new(0));
+    world.set_object_layer_pair_filter(Counting { calls: pair_calls.clone() });
+    world.set_group_filter(Counting { calls: pair_calls.clone() });
+    world.set_object_vs_broad_phase_filter(Counting { calls: directed_calls.clone() });
+
+    let mut pairs = Vec::new();
+    world.collect_pairs(&mut pairs);
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pair_calls.get(), 2, "pair + group: по одному вызову на пару");
+    assert_eq!(directed_calls.get(), 1, "направленный фильтр: один вызов");
+    let _ = (a, b);
 }

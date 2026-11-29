@@ -2,8 +2,9 @@
 //! фасад `PhysicsSystem::cast_shape`. Числа взяты из Jolt `CastShapeTests.cpp`.
 
 use fulcrum::{
-	ClosestShapeCastCollector, CollisionGroup, Fixed, MotionType, PhysicsSystem, Quat, ShapeCast,
-	ShapeCastSettings, SphereShape, Vec3,
+	AcceptAllBroadPhaseLayerFilter, AcceptAllBodyFilter, ClosestShapeCastCollector, CollisionGroup,
+	Fixed, MotionType, ObjectLayerFilter, PhysicsSystem, Quat, ShapeCast, ShapeCastSettings,
+	SphereShape, Vec3,
 };
 use fulcrum::BodyCreationSettings;
 
@@ -60,4 +61,30 @@ fn cast_shape_orders_initial_overlaps_by_penetration_depth() {
 	assert_eq!(hit.fraction, Fixed::ZERO);
 	assert!((hit.penetration_depth.to_f64() - 1.2).abs() <= 1e-4);
 	assert_eq!(shallow.index(), 0);
+}
+
+#[test]
+fn shape_cast_filter_can_hide_all_bodies() {
+	struct DenyAll;
+	impl ObjectLayerFilter for DenyAll {
+		fn should_collide(&self, _: u16) -> bool { false }
+	}
+
+	let mut world = PhysicsSystem::new();
+	static_sphere(&mut world, 1.0, 1.0);
+	let cast = ShapeCast::new(
+		SphereShape::new(Fixed::from_f64(0.1)),
+		Vec3::new(Fixed::from_int(-2), Fixed::ZERO, Fixed::ZERO),
+		Vec3::new(Fixed::from_int(10), Fixed::ZERO, Fixed::ZERO),
+	);
+	let mut collector = ClosestShapeCastCollector::default();
+	world.cast_shape_filtered(
+		cast,
+		ShapeCastSettings::default(),
+		&DenyAll,
+		&AcceptAllBroadPhaseLayerFilter,
+		&AcceptAllBodyFilter,
+		&mut collector,
+	);
+	assert!(collector.hit.is_none(), "object layer фильтр запроса должен отсечь все тела");
 }

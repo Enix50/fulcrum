@@ -142,8 +142,11 @@ fn swapped_compound_pair_keeps_child_on_correct_side() {
     let sphere = dynamic_sphere(&mut world, Fixed::ONE);
     let compound = static_compound(&mut world);
 
-    let manifolds = world.collect_manifolds();
-    let m = manifolds.iter().find(|m| m.a == sphere && m.b == compound).expect("контакт");
+    // Канон блока 3 ставит static первым независимо от порядка создания,
+    // поэтому swap-путь проверяем напрямую через dispatch.
+    let dispatch = fulcrum::CollisionDispatch::new();
+    let manifolds = dispatch.collide_all(&world.compounds, world.bodies.get(sphere), world.bodies.get(compound));
+    let m = manifolds.into_iter().next().expect("контакт");
     assert_eq!(m.sub_a, SubShapeId::EMPTY);
     assert_eq!(m.sub_b.raw(), 1);
     assert!(m.normal.y < Fixed::ZERO, "нормаль должна идти от шара к кубу");

@@ -381,6 +381,12 @@ impl ContactConstraintManager {
 
 	/// Удалить все записи уничтоженного тела (иначе карта растёт мёртвым грузом).
 	pub fn drop_body(&mut self, id: BodyId) {
+		self.invalidate_body(id);
+	}
+
+	/// Jolt `InvalidateContactCacheForBody`: смена формы делает warm-start
+	/// недействительным. Используется и при удалении тела.
+	pub fn invalidate_body(&mut self, id: BodyId) {
 		let raw = id.raw();
 		self.read.retain(|k, _| k.a != raw && k.b != raw);
 		self.write.retain(|k, _| k.a != raw && k.b != raw);
