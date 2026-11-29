@@ -8,6 +8,7 @@
 //! чтобы канонический порядок пары не влиял на результат.
 
 use crate::broad_phase::BroadPhaseLayer;
+use crate::recorder::{SaveState, StateError, StateRecorder};
 
 /// `JPH::ObjectLayerPairFilter`: решает, могут ли два object layer сталкиваться.
 /// Jolt вызывает его при поиске пар в broad phase, до узкой фазы.
@@ -115,6 +116,19 @@ impl CollisionGroup {
     #[inline]
     pub fn is_valid(&self) -> bool {
         self.group_id != u32::MAX
+    }
+}
+
+impl SaveState for CollisionGroup {
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        recorder.write_u32(self.group_id);
+        recorder.write_u32(self.sub_group_id);
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        self.group_id = recorder.read_u32()?;
+        self.sub_group_id = recorder.read_u32()?;
+        Ok(())
     }
 }
 

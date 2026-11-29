@@ -495,12 +495,11 @@ impl PhysicsSystem {
 	}
 
 	/// Хеш состояния мира — хеш-цепочки детерминизма (Jolt: DeterminismLog).
-	/// Порядок: по индексам слотов (не по порядку создания — по плотности).
+	/// `BodyManager` хеширует слоты в порядке индексов: generation, дыры и
+	/// freelist входят всегда, а не только «когда есть пустые слоты».
 	pub fn state_hash(&self) -> u64 {
 		let mut h = FNV_OFFSET;
-		for body in self.bodies.iter() {
-			body.stable_hash(&mut h);
-		}
+		self.bodies.stable_hash(&mut h);
 		h
 	}
 }

@@ -45,11 +45,11 @@ fn make_world(seed: u64, gravity: bool) -> (PhysicsSystem, Vec<BodyId>) {
 }
 
 const STEPS: usize = 600;
-/// Physics-golden версии 2: перепечатан после удаления `Option<Shape>` —
-/// безформенные тела Фазы 1 заменены явными `BoxShape` по тем же bounds.
-/// При осознанной смене физики перепечатывается вместе с версией и записью
-/// в docs/PLAN.md; два прогона обязаны совпадать всегда.
-const FALLING_GOLDEN: u64 = 12794424453598389548;
+/// Physics-golden версии 3: версия 2 следовала за удалением `Option<Shape>`;
+/// в блоке 2 аудита `state_hash` начал безусловно включать структуру слотов
+/// (generation, дыры, freelist). Физические биты не менялись — две копии
+/// сцены обязаны совпадать всегда.
+const FALLING_GOLDEN: u64 = 10063271939544119080;
 
 fn run_chain(gravity: bool) -> Vec<u64> {
 	let (mut world, _) = make_world(0xC0FFEE, gravity);

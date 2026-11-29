@@ -3,7 +3,7 @@
 //! (Jolt: mBodyID предсказуем, указатели не храним).
 
 use crate::body::{Body, BodyCreationSettings, BodyId, MotionType};
-use crate::collision_filter::CollisionGroup;
+use crate::hash::StableHash;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
@@ -110,6 +110,26 @@ impl Default for BodyManager {
     }
 }
 
+impl StableHash for BodyManager {
+    /// Структура слотов — часть состояния детерминизма: generation пустых
+    /// слотов и порядок freelist определяют следующий `BodyId`, а значит и
+    /// ключи contact cache. Хешируется всегда, без «плотных» исключений.
+    fn stable_hash(&self, h: &mut u64) {
+        (self.slots.len() as u32).stable_hash(h);
+        for slot in &self.slots {
+            slot.generation.stable_hash(h);
+            slot.body.is_some().stable_hash(h);
+            if let Some(body) = &slot.body {
+                body.stable_hash(h);
+            }
+        }
+        (self.free.len() as u32).stable_hash(h);
+        for index in &self.free {
+            index.stable_hash(h);
+        }
+    }
+}
+
 impl SaveState for BodyManager {
     /// Слоты (включая дыры) и generation важны для реплея: BodyId должен
     /// остаться тем же, иначе ключи contact cache не совпадут.
@@ -129,28 +149,45 @@ impl SaveState for BodyManager {
     }
 
     fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
-        let slots = recorder.read_u32()? as usize;
-        // Формы — статическая конфигурация сцены; сохраняем их до очистки слотов.
-        let shapes: Vec<_> = self
+        let slots_raw = recorder.read_u32()?;
+        let slots = slots_raw as usize;
+        if slots > crate::body::MAX_BODY_INDEX as usize + 1 {
+            return Err(StateError::InvalidFreelist { slot: 0, slots: slots_raw });
+        }
+        // Форма/группа/слой — статическая конфигурация сцены; берём их до
+        // очистки слотов и сверяем с подписью в потоке.
+        let scene: Vec<_> = self
             .slots
             .iter()
-            .map(|slot| slot.body.as_ref().map(|body| body.shape))
+            .map(|slot| slot.body.as_ref().map(|body| (body.shape, body.collision_group, body.object_layer)))
             .collect();
         self.slots.clear();
         self.free.clear();
         for index in 0..slots {
             let generation = recorder.read_u8()?;
             let has_body = recorder.read_bool()?;
+            if generation == u8::MAX && index as u32 == crate::body::MAX_BODY_INDEX {
+                return Err(StateError::InvalidBodyId(u32::MAX));
+            }
+            let expected = BodyId::new(index as u32, generation);
             let body = if has_body {
-                // Форма — статическая конфигурация сцены: берём её из уже
-                // созданного тела в том же слоте (снимок её не хранит).
-                let shape = shapes
+                // id пишется только для живых тел; у пустого слота в потоке
+                // есть только generation и has_body.
+                let saved_id = BodyId::read_state(recorder)?;
+                if saved_id != expected {
+                    return Err(StateError::BodyIdMismatch {
+                        slot: index as u32,
+                        expected: expected.raw(),
+                        got: saved_id.raw(),
+                    });
+                }
+                let (shape, group, layer) = scene
                     .get(index)
                     .copied()
                     .flatten()
-                    .expect("снимок: нет формы для тела в слоте");
+                    .ok_or(StateError::SceneMismatch { slot: index as u32, field: "тело" })?;
                 let mut body = Body::new(
-                    BodyId::new(index as u32, generation),
+                    expected,
                     &BodyCreationSettings {
                         motion_type: MotionType::Static,
                         position: Vec3::zero(),
@@ -159,11 +196,11 @@ impl SaveState for BodyManager {
                         angular_velocity: Vec3::zero(),
                         mass: Fixed::ONE,
                         shape,
-                        object_layer: 0,
-                        collision_group: CollisionGroup::INVALID,
+                        object_layer: layer,
+                        collision_group: group,
                     },
                 );
-                body.restore_state(recorder)?;
+                body.restore_fields(recorder, expected)?;
                 Some(body)
             } else {
                 None
@@ -171,8 +208,23 @@ impl SaveState for BodyManager {
             self.slots.push(Slot { generation, body });
         }
         let free_len = recorder.read_u32()? as usize;
+        if free_len > slots {
+            return Err(StateError::InvalidFreelist { slot: free_len as u32, slots: slots_raw });
+        }
+        let mut in_free = vec![false; slots];
         for _ in 0..free_len {
-            self.free.push(recorder.read_u32()?);
+            let index = recorder.read_u32()?;
+            let slot = index as usize;
+            if slot >= slots || self.slots[slot].body.is_some() || in_free[slot] {
+                return Err(StateError::InvalidFreelist { slot: index, slots: slots_raw });
+            }
+            in_free[slot] = true;
+            self.free.push(index);
+        }
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.body.is_none() && !in_free[index] {
+                return Err(StateError::InvalidFreelist { slot: index as u32, slots: slots_raw });
+            }
         }
         Ok(())
     }
@@ -181,7 +233,9 @@ impl SaveState for BodyManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shapes::BoxShape;
+    use crate::collision_filter::CollisionGroup;
+    use crate::hash::FNV_OFFSET;
+    use crate::shapes::{BoxShape, SphereShape};
 
     fn settings() -> BodyCreationSettings {
         BodyCreationSettings {
@@ -224,5 +278,112 @@ mod tests {
         m.destroy_body(a);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.get(a)));
         assert!(result.is_err(), "get по чужому поколению — паника");
+    }
+
+    fn hash(m: &BodyManager) -> u64 {
+        let mut h = FNV_OFFSET;
+        m.stable_hash(&mut h);
+        h
+    }
+
+    fn snapshot(m: &BodyManager) -> Vec<u8> {
+        let mut r = StateRecorder::new();
+        m.save_state(&mut r);
+        r.bytes().to_vec()
+    }
+
+    #[test]
+    fn stable_hash_includes_generations_and_holes() {
+        let mut dense = BodyManager::new();
+        dense.create_body(&settings());
+
+        let mut reused = BodyManager::new();
+        let a = reused.create_body(&settings());
+        reused.destroy_body(a);
+        reused.create_body(&settings());
+        assert_ne!(hash(&dense), hash(&reused), "generation живых тел входит в хеш всегда");
+
+        let mut sparse = BodyManager::new();
+        sparse.create_body(&settings());
+        let b = sparse.create_body(&settings());
+        sparse.destroy_body(b);
+        assert_ne!(hash(&dense), hash(&sparse), "дыра и freelist входят в хеш");
+    }
+
+    #[test]
+    fn restore_rejects_foreign_id() {
+        let mut source = BodyManager::new();
+        source.create_body(&settings());
+        source.create_body(&settings());
+        let mut bytes = snapshot(&source);
+        // slots.len (4) + generation (1) + has_body (1) = id первого тела.
+        bytes[6..10].copy_from_slice(&BodyId::new(1, 1).raw().to_le_bytes());
+
+        let mut target = BodyManager::new();
+        target.create_body(&settings());
+        target.create_body(&settings());
+        let mut r = StateRecorder::new();
+        r.write_bytes(&bytes);
+        let err = target.restore_state(&mut r).unwrap_err();
+        assert!(matches!(err, StateError::BodyIdMismatch { slot: 0, .. }), "{err:?}");
+    }
+
+    #[test]
+    fn restore_rejects_reserved_id() {
+        let mut source = BodyManager::new();
+        source.create_body(&settings());
+        let mut bytes = snapshot(&source);
+        bytes[6..10].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let mut target = BodyManager::new();
+        target.create_body(&settings());
+        let mut r = StateRecorder::new();
+        r.write_bytes(&bytes);
+        assert!(matches!(
+            target.restore_state(&mut r),
+            Err(StateError::InvalidBodyId(u32::MAX))
+        ));
+    }
+
+    #[test]
+    fn restore_rejects_foreign_scene_group_and_shape() {
+        let mut source = BodyManager::new();
+        source.create_body(&settings());
+        let bytes = snapshot(&source);
+
+        let mut by_group = BodyManager::new();
+        let mut s = settings();
+        s.collision_group = CollisionGroup::new(7, 1);
+        by_group.create_body(&s);
+        let mut r = StateRecorder::new();
+        r.write_bytes(&bytes);
+        let err = by_group.restore_state(&mut r).unwrap_err();
+        assert!(matches!(err, StateError::SceneMismatch { slot: 0, field: "группа" }), "{err:?}");
+
+        let mut by_shape = BodyManager::new();
+        let mut s = settings();
+        s.shape = SphereShape::new(Fixed::ONE).into();
+        by_shape.create_body(&s);
+        let mut r = StateRecorder::new();
+        r.write_bytes(&bytes);
+        let err = by_shape.restore_state(&mut r).unwrap_err();
+        assert!(matches!(err, StateError::SceneMismatch { slot: 0, field: "форма" }), "{err:?}");
+    }
+
+    #[test]
+    fn restore_rejects_invalid_freelist() {
+        let mut source = BodyManager::new();
+        let a = source.create_body(&settings());
+        source.destroy_body(a);
+        let mut bytes = snapshot(&source);
+        let n = bytes.len();
+        bytes[n - 4..].copy_from_slice(&1u32.to_le_bytes()); // слот 1 вне диапазона
+
+        let mut target = BodyManager::new();
+        target.create_body(&settings());
+        let mut r = StateRecorder::new();
+        r.write_bytes(&bytes);
+        let result = target.restore_state(&mut r);
+        assert!(matches!(result, Err(StateError::InvalidFreelist { slot: 1, slots: 1 })), "получено {result:?}");
     }
 }

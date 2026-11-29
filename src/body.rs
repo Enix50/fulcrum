@@ -10,7 +10,7 @@
 
 use crate::aabox::AABox;
 use crate::collision_filter::CollisionGroup;
-use crate::hash::StableHash;
+use crate::hash::{FNV_OFFSET, StableHash};
 use crate::prim::{isqrt_u128, Fixed};
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
@@ -30,7 +30,9 @@ impl BodyId {
 	#[inline]
 	pub const fn new(index: u32, generation: u8) -> Self {
 		assert!(index <= MAX_BODY_INDEX, "BodyId: index за пределами 24 бит");
-		Self(((generation as u32) << 24) | index)
+		let raw = ((generation as u32) << 24) | index;
+		assert!(Self(raw).is_valid(), "BodyId: зарезервированное значение INVALID");
+		Self(raw)
 	}
 
 	/// Упакованное значение [generation:8 | index:24] — для детерминированной
@@ -54,6 +56,21 @@ impl BodyId {
 	pub const fn is_invalid(self) -> bool {
 		self.0 == u32::MAX
 	}
+
+	/// `INVALID` зарезервирован: он не может быть ключом слота/пары.
+	#[inline]
+	pub const fn is_valid(self) -> bool {
+		!self.is_invalid()
+	}
+
+	/// Чтение с валидацией, не мутирует получателя до успеха.
+	pub fn read_state(recorder: &mut StateRecorder) -> Result<Self, StateError> {
+		let raw = recorder.read_u32()?;
+		if !Self(raw).is_valid() {
+			return Err(StateError::InvalidBodyId(raw));
+		}
+		Ok(Self(raw))
+	}
 }
 
 impl StableHash for BodyId {
@@ -68,7 +85,7 @@ impl SaveState for BodyId {
 		recorder.write_u32(self.0);
 	}
 	fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
-		*self = BodyId(recorder.read_u32()?);
+		*self = BodyId::read_state(recorder)?;
 		Ok(())
 	}
 }
@@ -242,9 +259,20 @@ pub struct Body {
 
 impl Body {
 	pub fn new(id: BodyId, settings: &BodyCreationSettings) -> Self {
-		debug_assert!((settings.rotation.length_squared() - Fixed::ONE).abs() <= Fixed::from_int(4), "Body::new: rotation не единичный");
-		let dynamic = settings.motion_type == MotionType::Dynamic && settings.mass > Fixed::ZERO;
-		debug_assert!(
+		assert!(
+			(settings.rotation.length_squared() - Fixed::ONE).abs() <= Fixed::from_raw(4),
+			"Body::new: rotation не единичный (допуск 4 ulp)"
+		);
+		// Третьего состояния нет: Dynamic без положительной массы — это Static.
+		// Иначе is_static() == false при отсутствии motion, и тело уходит в
+		// broad phase/совершение пар как «движущееся», но не решается солвером.
+		let motion_type = if settings.motion_type == MotionType::Dynamic && settings.mass <= Fixed::ZERO {
+			MotionType::Static
+		} else {
+			settings.motion_type
+		};
+		let dynamic = motion_type == MotionType::Dynamic;
+		assert!(
 			!dynamic || !matches!(
 				settings.shape,
 				Shape::Plane(_)
@@ -273,7 +301,7 @@ impl Body {
 		});
 		let mut body = Self {
 			id,
-			motion_type: settings.motion_type,
+			motion_type,
 			object_layer: settings.object_layer,
 			collision_group: settings.collision_group,
 			shape: settings.shape,
@@ -365,13 +393,92 @@ impl Body {
 	}
 }
 
+impl Body {
+    /// `id` уже прочитан и проверен `BodyManager`; остальные поля идут строго
+    /// в том же порядке, что и в `save_state`. При ошибке `self` не меняется.
+    pub(crate) fn restore_fields(&mut self, recorder: &mut StateRecorder, id: BodyId) -> Result<(), StateError> {
+        let slot = id.index();
+        let motion_type = match recorder.read_u8()? {
+            0 => MotionType::Static,
+            1 => MotionType::Kinematic,
+            2 => MotionType::Dynamic,
+            tag => return Err(StateError::InvalidTag(tag)),
+        };
+        let object_layer = recorder.read_u32()? as u16;
+
+        // Форма и группа — статическая сцена. Они не сериализуются телами,
+        // но их подпись обязана совпадать с заранее созданной сценой.
+        let mut saved_shape = 0u64;
+        saved_shape.restore_state(recorder)?;
+        let mut scene_shape = FNV_OFFSET;
+        self.shape.stable_hash(&mut scene_shape);
+        if saved_shape != scene_shape {
+            return Err(StateError::SceneMismatch { slot, field: "форма" });
+        }
+        let mut saved_group = CollisionGroup::INVALID;
+        saved_group.restore_state(recorder)?;
+        if saved_group != self.collision_group {
+            return Err(StateError::SceneMismatch { slot, field: "группа" });
+        }
+
+        let mut position = Vec3::zero();
+        position.restore_state(recorder)?;
+        let mut rotation = Quat::identity();
+        rotation.restore_state(recorder)?;
+        if (rotation.length_squared() - Fixed::ONE).abs() > Fixed::from_raw(4) {
+            return Err(StateError::InvalidBodyState { slot });
+        }
+        let mut local_bounds = AABox::zero();
+        local_bounds.restore_state(recorder)?;
+        let mut world_bounds = AABox::zero();
+        world_bounds.restore_state(recorder)?;
+        let is_active = recorder.read_bool()?;
+        let has_motion = recorder.read_bool()?;
+        if (motion_type == MotionType::Dynamic) != has_motion {
+            return Err(StateError::InvalidBodyState { slot });
+        }
+        let motion = if has_motion {
+            let mut m = MotionProperties {
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                inverse_mass: Fixed::ZERO,
+                inverse_inertia: Vec3::zero(),
+                linear_damping: Fixed::ZERO,
+                angular_damping: Fixed::ZERO,
+                sleep_timer: Fixed::ZERO,
+                sleep_spheres: [SleepSphere::at(Vec3::zero()); 3],
+            };
+            m.restore_state(recorder)?;
+            Some(m)
+        } else {
+            None
+        };
+
+        self.id = id;
+        self.motion_type = motion_type;
+        self.object_layer = object_layer;
+        self.position = position;
+        self.rotation = rotation;
+        self.local_bounds = local_bounds;
+        self.world_bounds = world_bounds;
+        self.is_active = is_active;
+        self.motion = motion;
+        Ok(())
+    }
+}
+
 impl SaveState for Body {
-    /// Форма не сохраняется: это статическая конфигурация сцены, которая
-    /// воссоздаётся созданием тел до restore_state.
+    /// В снимке лежат id, динамические поля и подпись статической сцены.
+    /// Сама форма и группа телом не сериализуются: они воссоздаются заранее
+    /// и сверяются при restore, чтобы не было тихой подмены геометрии.
     fn save_state(&self, recorder: &mut StateRecorder) {
         self.id.save_state(recorder);
         recorder.write_u8(self.motion_type as u8);
         recorder.write_u32(self.object_layer as u32);
+        let mut shape = FNV_OFFSET;
+        self.shape.stable_hash(&mut shape);
+        shape.save_state(recorder);
+        self.collision_group.save_state(recorder);
         self.position.save_state(recorder);
         self.rotation.save_state(recorder);
         self.local_bounds.save_state(recorder);
@@ -384,37 +491,8 @@ impl SaveState for Body {
     }
 
     fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
-        self.id.restore_state(recorder)?;
-        self.motion_type = match recorder.read_u8()? {
-            0 => MotionType::Static,
-            1 => MotionType::Kinematic,
-            2 => MotionType::Dynamic,
-            tag => return Err(StateError::InvalidTag(tag)),
-        };
-        self.object_layer = recorder.read_u32()? as u16;
-        self.position.restore_state(recorder)?;
-        self.rotation.restore_state(recorder)?;
-        self.local_bounds.restore_state(recorder)?;
-        self.world_bounds.restore_state(recorder)?;
-        self.is_active = recorder.read_bool()?;
-        let has_motion = recorder.read_bool()?;
-        if has_motion {
-            let mut m = self.motion.unwrap_or(MotionProperties {
-                linear_velocity: Vec3::zero(),
-                angular_velocity: Vec3::zero(),
-                inverse_mass: Fixed::ZERO,
-                inverse_inertia: Vec3::zero(),
-                linear_damping: Fixed::ZERO,
-                angular_damping: Fixed::ZERO,
-                sleep_timer: Fixed::ZERO,
-                sleep_spheres: [SleepSphere::at(Vec3::zero()); 3],
-            });
-            m.restore_state(recorder)?;
-            self.motion = Some(m);
-        } else {
-            self.motion = None;
-        }
-        Ok(())
+        let id = BodyId::read_state(recorder)?;
+        self.restore_fields(recorder, id)
     }
 }
 
@@ -471,5 +549,61 @@ mod tests {
 
 		sphere.encapsulate(Vec3::new(Fixed::from_raw(2048), Fixed::ZERO, Fixed::ZERO));
 		assert_eq!(sphere.radius, Fixed::from_raw(1024), "дальняя точка расширяет sphere");
+	}
+
+	fn settings(motion: MotionType, mass: Fixed, rotation: Quat) -> BodyCreationSettings {
+		BodyCreationSettings {
+			motion_type: motion,
+			position: Vec3::zero(),
+			rotation,
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			mass,
+			shape: crate::shapes::BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+		}
+	}
+
+	#[test]
+	fn body_id_never_uses_reserved_invalid_value() {
+		let ok = BodyId::new(MAX_BODY_INDEX, 254);
+		assert!(ok.is_valid());
+		assert!(
+			std::panic::catch_unwind(|| BodyId::new(MAX_BODY_INDEX, u8::MAX)).is_err(),
+			"индекс MAX + generation 255 — зарезервированное значение INVALID"
+		);
+
+		let mut r = StateRecorder::new();
+		r.write_u32(u32::MAX);
+		assert!(matches!(
+			BodyId::read_state(&mut r),
+			Err(StateError::InvalidBodyId(u32::MAX))
+		));
+	}
+
+	#[test]
+	fn dynamic_mass_non_positive_is_static() {
+		for mass in [Fixed::ZERO, Fixed::from_int(-1)] {
+			let body = Body::new(BodyId::new(0, 1), &settings(MotionType::Dynamic, mass, Quat::identity()));
+			assert!(body.is_static(), "Dynamic с массой {mass:?} не должен оставаться Dynamic");
+			assert!(!body.is_dynamic());
+			assert!(body.motion.is_none());
+		}
+	}
+
+	#[test]
+	fn rotation_tolerance_is_four_ulp() {
+		let id = BodyId::new(0, 1);
+		// length_squared даёт 2 ulp на 1 ulp компоненты w: 2 → ровно предел.
+		let at_limit = Quat::new(Fixed::ZERO, Fixed::ZERO, Fixed::ZERO, Fixed::ONE + Fixed::from_raw(2));
+		let body = Body::new(id, &settings(MotionType::Static, Fixed::ONE, at_limit));
+		assert_eq!(body.rotation.length_squared(), Fixed::ONE + Fixed::from_raw(4));
+
+		let too_loose = Quat::new(Fixed::ZERO, Fixed::ZERO, Fixed::ZERO, Fixed::ONE + Fixed::from_raw(3));
+		assert!(
+			std::panic::catch_unwind(|| Body::new(id, &settings(MotionType::Static, Fixed::ONE, too_loose))).is_err(),
+			"допуск 4.0 больше не разрешён"
+		);
 	}
 }

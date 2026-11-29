@@ -11,6 +11,16 @@ pub enum StateError {
     OutOfData { needed: usize, remaining: usize },
     /// Некорректный тег в потоке (порча/несовместимость версии).
     InvalidTag(u8),
+    /// Зарезервированное значение `BodyId` (== `INVALID`).
+    InvalidBodyId(u32),
+    /// Сохранённый id не соответствует номеру/поколению слота.
+    BodyIdMismatch { slot: u32, expected: u32, got: u32 },
+    /// `motion_type` и наличие `motion` не согласованы.
+    InvalidBodyState { slot: u32 },
+    /// Статическая конфигурация сцены не совпадает со снимком.
+    SceneMismatch { slot: u32, field: &'static str },
+    /// Некорректное число слотов или ссылка в freelist.
+    InvalidFreelist { slot: u32, slots: u32 },
 }
 
 impl core::fmt::Display for StateError {
@@ -21,6 +31,21 @@ impl core::fmt::Display for StateError {
             }
             StateError::InvalidTag(tag) => {
                 write!(f, "StateRecorder: неизвестный тег {tag}")
+            }
+            StateError::InvalidBodyId(raw) => {
+                write!(f, "StateRecorder: зарезервированный BodyId {raw:#010x}")
+            }
+            StateError::BodyIdMismatch { slot, expected, got } => {
+                write!(f, "StateRecorder: слот {slot}: ожидался id {expected:#010x}, получен {got:#010x}")
+            }
+            StateError::InvalidBodyState { slot } => {
+                write!(f, "StateRecorder: слот {slot}: motion_type не согласован с motion")
+            }
+            StateError::SceneMismatch { slot, field } => {
+                write!(f, "StateRecorder: слот {slot}: сцена не совпадает по полю {field}")
+            }
+            StateError::InvalidFreelist { slot, slots } => {
+                write!(f, "StateRecorder: некорректный freelist: слот {slot} при {slots} слотах")
             }
         }
     }
@@ -133,6 +158,17 @@ impl Default for StateRecorder {
 pub trait SaveState {
     fn save_state(&self, recorder: &mut StateRecorder);
     fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError>;
+}
+
+impl SaveState for u64 {
+    fn save_state(&self, recorder: &mut StateRecorder) {
+        recorder.write_i64(*self as i64);
+    }
+
+    fn restore_state(&mut self, recorder: &mut StateRecorder) -> Result<(), StateError> {
+        *self = recorder.read_i64()? as u64;
+        Ok(())
+    }
 }
 
 impl<const F: u8> SaveState for Q64<F> {
