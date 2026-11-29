@@ -22,7 +22,7 @@ use crate::narrowphase::manifold::ContactManifold;
 use crate::narrowphase::shape_cast::{ShapeCast, ShapeCastCollector, ShapeCastSettings, cast_sphere_vs_body};
 use crate::narrowphase::sphere_box::sphere_box_manifold_with_margin;
 use crate::narrowphase::util::flip_manifold;
-use crate::prim::Fixed;
+use crate::prim::{overflow_count, Fixed};
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
 use crate::shapes::{CompoundChild, HeightFieldShape, HeightFieldStore, MeshShape, MeshStore, MeshTriangle, Shape, ShapeStores, ShapeType, StaticCompoundShape, StaticCompoundStore};
@@ -177,6 +177,10 @@ impl PhysicsSystem {
 	/// с зазором, а разделённая sphere/box даёт отрицательную `penetration`
 	/// только в velocity-солвере. NGS и FCL1 остаются прежними.
 	pub fn step(&mut self) {
+		// Release использует счётчик+wrap вместо паники; граница тика обязана
+		// остановить симуляцию при первом же переполнении, иначе невалидные
+		// числа тихо распространяются дальше (guard блока 1 аудита).
+		let overflow_before = overflow_count();
 		self.wake_from_broadphase();
 		self.apply_gravity();
 		self.integrate_velocities(); // затухание до солвера, как в Jolt
@@ -206,6 +210,10 @@ impl PhysicsSystem {
 
 		self.update_sleep_state(&manifolds);
 		self.contacts.finish();
+		assert_eq!(
+			overflow_count(), overflow_before,
+			"Q64/Q32: переполнение внутри тика — симуляция остановлена, а не продолжена с wrap"
+		);
 	}
 
 	/// Граница с реальным временем: один вызов на кадр. Внутрь движка dt не уходит.

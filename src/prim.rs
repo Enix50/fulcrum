@@ -5,11 +5,13 @@
 //! Один тип на все форматы — смешанная точность явна в типе.
 //!
 //! Три семейства арифметики (явный выбор в месте использования):
-//!   - точная (Add/Sub/Mul/Div): паника в debug, счётчик + wrap в release;
+//!   - точная (Add/Sub/Mul/Div): паника в debug, счётчик + wrap в release,
+//!     но граница тика обрывается при первом же переполнении;
 //!   - wrapping_*: только хеши/SIMD-код, где переполнение невозможно по построению;
 //!   - saturating_*: интеграция позиций — против «телепортации» тел при багах.
 //!
 //! Умножение 64x64->128 и 32x32->64 через i128/i64: точность без компромиссов.
+//! sqrt/Q64, sqrt/Q32, sleep-сферы и SAT box-box используют одну `isqrt_u128`.
 
 use crate::trig;
 use core::fmt;
@@ -31,6 +33,33 @@ pub fn overflow_count() -> u64 {
 
 pub fn reset_overflow_count() {
 	OVERFLOW_COUNT.store(0, Ordering::Relaxed);
+}
+
+/// Единственная реализация целочисленного sqrt: точный `floor(sqrt(n))` для u128.
+/// Ньютон до сходимости + две коррекции через деление (`x*x` мог бы переполнить
+/// u128 у верхней границы). Все sqrt движка идут через эту функцию: три
+/// независимые копии с разным числом итераций были источником риска расхождения.
+pub fn isqrt_u128(n: u128) -> u128 {
+	if n == 0 {
+		return 0;
+	}
+	let bits = 128 - n.leading_zeros();
+	let mut x = 1u128 << ((bits + 1) / 2);
+	loop {
+		let y = (x + n / x) >> 1;
+		if y >= x {
+			break;
+		}
+		x = y;
+	}
+	// x > floor(n/x) <=> x*x > n; (x+1) <= floor(n/(x+1)) <=> (x+1)^2 <= n.
+	while x > n / x {
+		x -= 1;
+	}
+	while (x + 1) <= n / (x + 1) {
+		x += 1;
+	}
+	x
 }
 
 // ============================================================================
@@ -82,7 +111,7 @@ impl<const FRAC_BITS: u8> Q64<FRAC_BITS> {
 	/// Только для констант/тестов/дебага — боевые пути живут без f64.
 	#[inline]
 	pub const fn from_f64(x: f64) -> Self {
-		debug_assert!(x.is_finite(), "Q64::from_f64: NaN/Inf не существуют в формате");
+		assert!(x.is_finite(), "Q64::from_f64: NaN/Inf не существуют в формате");
 		Self((x * (1i64 << FRAC_BITS) as f64).round() as i64)
 	}
 
@@ -186,26 +215,13 @@ impl<const FRAC_BITS: u8> Q64<FRAC_BITS> {
 
 	// --- специальные функции ---
 
-	/// sqrt: целочисленный Ньютон в u128 (i64-промежуток переполнил бы:
+	/// sqrt: `isqrt_u128` в u128 (i64-промежуток переполнил бы:
 	/// self.0 << FRAC_BITS вылетает за i64 почти на всём диапазоне Q48.16).
-	/// 12 итераций от оценки по bit-length + коррекция => точный floor,
-	/// бит-в-бит на всех платформах (guard: golden-тест).
+	/// Точный floor, бит-в-бит на всех платформах (guard: golden-тест).
 	#[inline]
 	pub fn sqrt(self) -> Self {
 		assert!(self.0 >= 0, "Q64: sqrt(отрицательного) — явный фейл вместо NaN");
-		if self.0 == 0 {
-			return Self::ZERO;
-		}
-		let n = (self.0 as u128) << FRAC_BITS;
-		let bits = 128 - n.leading_zeros();
-		let mut x = 1u128 << ((bits + 1) / 2);
-		for _ in 0..12 {
-			x = (x + n / x) >> 1;
-		}
-		while x * x > n {
-			x -= 1;
-		}
-		Self(x as i64)
+		Self(isqrt_u128((self.0 as u128) << FRAC_BITS) as i64)
 	}
 
 	/// a*self + b без двойного округления (i128-промежуток, округление один раз).
@@ -387,7 +403,7 @@ impl<const FRAC_BITS: u8> Q32<FRAC_BITS> {
 
 	#[inline]
 	pub fn from_f64(x: f64) -> Self {
-		debug_assert!(x.is_finite(), "Q32::from_f64: NaN/Inf не существуют в формате");
+		assert!(x.is_finite(), "Q32::from_f64: NaN/Inf не существуют в формате");
 		Self((x * (1i32 << FRAC_BITS) as f64).round() as i32)
 	}
 
@@ -481,23 +497,11 @@ impl<const FRAC_BITS: u8> Q32<FRAC_BITS> {
 		Self(result as i32)
 	}
 
-	/// sqrt — зеркало Q64::sqrt (u64-промежуток для Q32).
+	/// sqrt — та же `isqrt_u128`, что и у Q64 (уменьшаем через u128).
 	#[inline]
 	pub fn sqrt(self) -> Self {
 		assert!(self.0 >= 0, "Q32: sqrt(отрицательного) — явный фейл вместо NaN");
-		if self.0 == 0 {
-			return Self::ZERO;
-		}
-		let n = (self.0 as u64) << FRAC_BITS;
-		let bits = 64 - n.leading_zeros();
-		let mut x = 1u64 << ((bits + 1) / 2);
-		for _ in 0..12 {
-			x = (x + n / x) >> 1;
-		}
-		while x * x > n {
-			x -= 1;
-		}
-		Self(x as i32)
+		Self(isqrt_u128(((self.0 as u64) << FRAC_BITS) as u128) as i32)
 	}
 
 	#[inline]
@@ -665,6 +669,29 @@ mod tests {
 			assert!(err <= 1.0, "sqrt({x:?}): err {err} ulp");
 		}
 		assert_eq!(Fixed::ZERO.sqrt(), Fixed::ZERO);
+	}
+
+	#[test]
+	fn isqrt_single_exact_floor() {
+		for n in [0u128, 1, 2, 3, 4, 15, 16, 17, (1u128 << 64) - 1, 1u128 << 64, u128::MAX] {
+			let r = super::isqrt_u128(n);
+			if n == 0 {
+				assert_eq!(r, 0);
+				continue;
+			}
+			assert!(r <= n / r && r + 1 > n / (r + 1), "isqrt({n}) = {r}");
+		}
+		// Q64/Q32 идут через ту же функцию: бит-совпадение с точным floor.
+		for raw in [1i64, 2, 3, 1 << 20, (1i64 << 40) + 12345] {
+			let n = (raw as u128) << 16;
+			assert_eq!(Fixed::from_raw(raw).sqrt().raw() as u128, super::isqrt_u128(n));
+		}
+	}
+
+	#[test]
+	#[should_panic(expected = "from_f64")]
+	fn from_f64_non_finite_panics() {
+		let _ = Fixed::from_f64(f64::NAN);
 	}
 
 	#[test]

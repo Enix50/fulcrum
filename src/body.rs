@@ -11,7 +11,7 @@
 use crate::aabox::AABox;
 use crate::collision_filter::CollisionGroup;
 use crate::hash::StableHash;
-use crate::prim::Fixed;
+use crate::prim::{isqrt_u128, Fixed};
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
 use crate::shapes::Shape;
@@ -143,29 +143,6 @@ impl SleepSphere {
 		self.center = self.center + (point - self.center) * scale;
 		self.radius = Fixed::from_raw(new_radius);
 	}
-}
-
-/// Целочисленный квадратный корень без float и без переполнения i128.
-fn isqrt_u128(n: u128) -> u128 {
-	if n == 0 {
-		return 0;
-	}
-	let bits = 128 - n.leading_zeros();
-	let mut x = 1u128 << ((bits + 1) / 2);
-	loop {
-		let y = (x + n / x) >> 1;
-		if y >= x {
-			break;
-		}
-		x = y;
-	}
-	while x > n / x.max(1) {
-		x -= 1;
-	}
-	while (x + 1) <= n / (x + 1) {
-		x += 1;
-	}
-	x
 }
 
 impl SaveState for SleepSphere {

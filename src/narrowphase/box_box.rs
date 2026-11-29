@@ -9,7 +9,7 @@
 use crate::body::Body;
 use crate::narrowphase::manifold::{ContactManifold, ContactPoint};
 use crate::shapes::Shape;
-use crate::prim::Fixed;
+use crate::prim::{isqrt_u128, Fixed};
 use crate::vec3::Vec3;
 
 const S: i128 = 1i128 << 16;
@@ -87,25 +87,6 @@ fn cross(a: [i128; 3], b: [i128; 3]) -> [i128; 3] {
     ]
 }
 
-fn isqrt(n: i128) -> i128 {
-    let n = n as u128;
-    if n == 0 {
-        return 0;
-    }
-    let bits = 128 - n.leading_zeros();
-    let mut x = 1u128 << ((bits + 1) / 2);
-    for _ in 0..16 {
-        x = (x + n / x) >> 1;
-    }
-    while x * x > n {
-        x -= 1;
-    }
-    while (x + 1) * (x + 1) <= n {
-        x += 1;
-    }
-    x as i128
-}
-
 fn projection_radius(n: &[i128; 3], b: &OrBox) -> i128 {
     let mut r = 0i128;
     for k in 0..3 {
@@ -163,7 +144,7 @@ fn sat(a: &OrBox, b: &OrBox) -> Option<Candidate> {
             if sq < CROSS_MIN_SQ {
                 continue; // почти параллельные грани — ось вырождена
             }
-            if !consider(n, isqrt(sq), Kind::Cross) {
+            if !consider(n, isqrt_u128(sq as u128) as i128, Kind::Cross) {
                 return None;
             }
         }
