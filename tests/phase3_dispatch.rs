@@ -1,3 +1,5 @@
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{
     BodyCreationSettings, BoxShape, Fixed, MotionType, PhysicsSystem, PlaneShape, Shape,
     ShapeType, SphereShape, Vec3,
@@ -13,8 +15,12 @@ fn add(
         motion_type: motion,
         position,
         mass: Fixed::ONE,
-        shape: Some(shape),
-        ..Default::default()
+        shape: shape,
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -60,8 +66,8 @@ fn dispatch_covers_every_registered_pair() {
     ];
     for (ta, tb, a, b) in pairs {
         let (ba, bb) = (world.bodies.get(a), world.bodies.get(b));
-        assert_eq!(ba.shape.unwrap().shape_type(), ta);
-        assert_eq!(bb.shape.unwrap().shape_type(), tb);
+        assert_eq!(ba.shape.shape_type(), ta);
+        assert_eq!(bb.shape.shape_type(), tb);
         let m = world.dispatch.collide(ba, bb).unwrap_or_else(|| panic!("para {ta:?}/{tb:?} не дала многообразие"));
         assert_eq!((m.a, m.b), (a, b));
         assert!(!m.points.is_empty(), "пустое многообразие {ta:?}/{tb:?}");
@@ -75,7 +81,7 @@ fn sphere_rests_on_plane_without_falling_through() {
     let mut world = PhysicsSystem::new();
     let ground = plane(&mut world);
     let ball = sphere(&mut world, MotionType::Dynamic, 0.0, 2.0);
-    world.bodies.get_mut(ball).shape = Some(SphereShape::new(Fixed::from_f64(0.5)).into());
+    world.bodies.get_mut(ball).shape = SphereShape::new(Fixed::from_f64(0.5)).into();
     for _ in 0..300 {
         world.step();
     }

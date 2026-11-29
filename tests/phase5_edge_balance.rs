@@ -5,6 +5,7 @@
 //! фиктивного полигона, а сон замораживал позу. Теперь legacy-точки вне
 //! реальной грани отбрасываются, и тело опрокидывается через край.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
 	BodyCreationSettings, BodyId, BoxShape, ConvexHullShape, Fixed, MotionType, PhysicsSystem,
 	PlaneShape, Quat, Vec3,
@@ -28,8 +29,14 @@ fn scene() -> (PhysicsSystem, BodyId, BodyId) {
 	let mut w = PhysicsSystem::new();
 	w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Static,
-		shape: Some(PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into()),
-		..Default::default()
+		shape: PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into(),
+		position: Vec3::zero(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		mass: Fixed::ONE,
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let f = |v: f64| Fixed::from_f64(v);
 	let cube = w.create_body(&BodyCreationSettings {
@@ -37,8 +44,12 @@ fn scene() -> (PhysicsSystem, BodyId, BodyId) {
 		position: Vec3::new(f(-0.042922973633), f(1.996536254883), f(-0.337295532227)),
 		rotation: Quat::new(
 			f(-0.000350952148), f(-0.039245605469), f(-0.000137329102), f(0.999237060547)),
-		shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
-		..Default::default()
+		shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		mass: Fixed::ONE,
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let hull = w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
@@ -48,8 +59,9 @@ fn scene() -> (PhysicsSystem, BodyId, BodyId) {
 		linear_velocity: Vec3::new(f(-0.001144409180), f(-0.151077270508), f(-0.024429321289)),
 		angular_velocity: Vec3::new(f(-0.205093383789), f(0.019729614258), f(0.006851196289)),
 		mass: Fixed::ONE,
-		shape: Some(hull_shape().into()),
-		..Default::default()
+		shape: hull_shape().into(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	(w, cube, hull)
 }

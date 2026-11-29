@@ -2,6 +2,7 @@
 //! в `src/assets/meshes/hull.oxms` и использован в сцене `oxide_framework`.
 //! Проверяем грани, support, ray cast и посадку на плоскость без виртуального окна.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
 	Body, BodyCreationSettings, BodyId, ClosestHitCollector, ConvexHullShape, MotionType,
 	PhysicsSystem, PlaneShape, Quat, Ray, Shape, SphereShape, StaticCompoundStore, Vec3,
@@ -70,15 +71,23 @@ fn settle_once() -> (Fixed, u64) {
 		motion_type: MotionType::Static,
 		position: Vec3::zero(),
 		mass: Fixed::ONE,
-		shape: Some(PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into()),
-		..Default::default()
+		shape: PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let hull = world.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(Fixed::ZERO, Fixed::from_int(6), Fixed::ZERO),
 		mass: Fixed::ONE,
-		shape: Some(tetra().into()),
-		..Default::default()
+		shape: tetra().into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	assert_ne!(ground, hull);
 	for _ in 0..400 {
@@ -111,8 +120,13 @@ fn sphere_hull_contact_lies_on_sphere_surface() {
 		&BodyCreationSettings {
 			position: Vec3::new(Fixed::from_f64(-1.2), Fixed::from_int(2), Fixed::from_f64(-1.2)),
 			mass: Fixed::ONE,
-			shape: Some(tetra().into()),
-			..Default::default()
+			shape: tetra().into(),
+			motion_type: MotionType::Static,
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		},
 	);
 	let sphere = Body::new(
@@ -120,8 +134,13 @@ fn sphere_hull_contact_lies_on_sphere_surface() {
 		&BodyCreationSettings {
 			position: center,
 			mass: Fixed::ONE,
-			shape: Some(SphereShape::new(Fixed::ONE).into()),
-			..Default::default()
+			shape: SphereShape::new(Fixed::ONE).into(),
+			motion_type: MotionType::Static,
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		},
 	);
 	let manifold = convex_convex_manifold(&hull, &sphere).expect("контакт");
@@ -136,24 +155,38 @@ fn sphere_landing_among_tetrahedra_is_not_launched() {
 	let mut world = PhysicsSystem::new();
 	world.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Static,
-		shape: Some(PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into()),
-		..Default::default()
+		shape: PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into(),
+		position: Vec3::zero(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		mass: Fixed::ONE,
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	for (x, z) in [(-1.2, -1.2), (1.2, -1.2), (-1.2, 1.2), (1.2, 1.2)] {
 		world.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(2.0), Fixed::from_f64(z)),
 			mass: Fixed::ONE,
-			shape: Some(tetra().into()),
-			..Default::default()
+			shape: tetra().into(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		});
 	}
 	let sphere = world.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(Fixed::ZERO, Fixed::from_int(10), Fixed::ZERO),
 		mass: Fixed::ONE,
-		shape: Some(SphereShape::new(Fixed::ONE).into()),
-		..Default::default()
+		shape: SphereShape::new(Fixed::ONE).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let mut max_speed_sq = Fixed::ZERO;
 	for step in 0..700 {

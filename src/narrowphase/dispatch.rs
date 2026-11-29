@@ -72,7 +72,7 @@ fn sub_body(parent: &Body, shape: Shape, position: crate::vec3::Vec3, rotation: 
         motion_type: MotionType::Static,
         object_layer: parent.object_layer,
         collision_group: parent.collision_group,
-        shape: Some(shape),
+        shape,
         position,
         rotation,
         local_bounds: shape.local_bounds(),
@@ -173,9 +173,8 @@ impl CollisionDispatch {
 
     /// Нормаль многообразия всегда от A к B, ids соответствуют аргументам.
     pub fn collide(&self, a: &Body, b: &Body) -> Option<ContactManifold> {
-        // Тела Фазы 1 создавались без формы и неявно считались box по bounds.
-        let ta = a.shape.map_or(ShapeType::Box, |s| s.shape_type());
-        let tb = b.shape.map_or(ShapeType::Box, |s| s.shape_type());
+        let ta = a.shape.shape_type();
+        let tb = b.shape.shape_type();
         (self.get(ta, tb)?)(a, b)
     }
 
@@ -221,13 +220,12 @@ impl CollisionDispatch {
         bits_a: u32,
         bits_b: u32,
     ) -> Vec<ContactManifold> {
-        let ta = a.shape.map_or(ShapeType::Box, |s| s.shape_type());
-        let tb = b.shape.map_or(ShapeType::Box, |s| s.shape_type());
+        let ta = a.shape.shape_type();
+        let tb = b.shape.shape_type();
 
         match (ta, tb) {
             (ShapeType::StaticCompound, ShapeType::StaticCompound) => {
-                let (Some(Shape::StaticCompound(ha)), Some(Shape::StaticCompound(hb))) =
-                    (a.shape, b.shape)
+                let (Shape::StaticCompound(ha), Shape::StaticCompound(hb)) = (a.shape, b.shape)
                 else {
                     return Vec::new();
                 };
@@ -251,7 +249,7 @@ impl CollisionDispatch {
                 out
             }
             (ShapeType::StaticCompound, _) => {
-                let Some(Shape::StaticCompound(h)) = a.shape else {
+                let Shape::StaticCompound(h) = a.shape else {
                     return Vec::new();
                 };
                 let children = stores.compounds.children_of(h);
@@ -268,7 +266,7 @@ impl CollisionDispatch {
                 out
             }
             (_, ShapeType::StaticCompound) => {
-                let Some(Shape::StaticCompound(h)) = b.shape else {
+                let Shape::StaticCompound(h) = b.shape else {
                     return Vec::new();
                 };
                 let children = stores.compounds.children_of(h);
@@ -319,7 +317,7 @@ impl CollisionDispatch {
         bits_a: u32,
         bits_b: u32,
     ) -> Vec<ContactManifold> {
-        let Some(Shape::Mesh(handle)) = surface.shape else {
+        let Shape::Mesh(handle) = surface.shape else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -356,7 +354,7 @@ impl CollisionDispatch {
         bits_a: u32,
         bits_b: u32,
     ) -> Vec<ContactManifold> {
-        let Some(Shape::HeightField(handle)) = surface.shape else {
+        let Shape::HeightField(handle) = surface.shape else {
             return Vec::new();
         };
         let (nx, nz) = handle.sample_count();
@@ -403,12 +401,10 @@ fn collide_triangle(
     bits_surface: u32,
 ) -> Option<ContactManifold> {
     // Плоскость, mesh, compound и triangle не имеют ограниченного support —
-    // такие пары Jolt тоже не регистрирует. Body без формы — box fallback.
+    // такие пары Jolt тоже не регистрирует.
     if !matches!(
         convex.shape,
-        None | Some(
-            Shape::Box(_) | Shape::Sphere(_) | Shape::Capsule(_) | Shape::ConvexHull(_)
-        )
+        Shape::Box(_) | Shape::Sphere(_) | Shape::Capsule(_) | Shape::ConvexHull(_)
     ) {
         return None;
     }
@@ -447,6 +443,8 @@ impl Default for CollisionDispatch {
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::prim::Fixed;
@@ -476,16 +474,26 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::ZERO, Fixed::from_f64(0.5), Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(SphereShape::new(Fixed::ONE).into()),
-                ..Default::default()
+                shape: SphereShape::new(Fixed::ONE).into(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         );
         let ground = Body::new(
             BodyId::new(1, 0),
             &BodyCreationSettings {
                 motion_type: MotionType::Static,
-                shape: Some(PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into()),
-                ..Default::default()
+                shape: PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into(),
+                position: Vec3::zero(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                mass: Fixed::ONE,
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         );
         let direct = d.collide(&sphere, &ground).unwrap();

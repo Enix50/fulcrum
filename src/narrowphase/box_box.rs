@@ -27,9 +27,11 @@ impl OrBox {
     fn from_body(body: &Body) -> Self {
         let q = body.rotation;
         let half = match body.shape {
-            Some(Shape::Box(shape)) => shape.half_extents,
-            // Запасной путь Фазы 1: без формы считаем half из локальных bounds.
-            _ => body.local_bounds.extent() * Fixed::HALF,
+            Shape::Box(shape) => shape.half_extents,
+            other => {
+                debug_assert!(false, "OrBox: ожидался Box, получен {:?}", other.shape_type());
+                body.local_bounds.extent() * Fixed::HALF
+            }
         };
         Self {
             center: body.position,

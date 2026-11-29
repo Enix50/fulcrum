@@ -13,7 +13,7 @@ const SEG_EPS: Fixed = Fixed::from_raw(4);
 
 #[inline]
 pub(crate) fn capsule_segment(body: &Body) -> Option<(Vec3, Vec3, Fixed)> {
-    let Shape::Capsule(c) = body.shape? else { return None };
+    let Shape::Capsule(c) = body.shape else { return None };
     let axis = body.rotation.rotate_vec3(Vec3::axis_y()) * c.half_height;
     Some((body.position - axis, body.position + axis, c.radius))
 }
@@ -109,6 +109,8 @@ pub fn capsule_capsule_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::CapsuleShape;
@@ -120,8 +122,12 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::from_int(x), Fixed::ZERO, Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(CapsuleShape::new(Fixed::from_int(h), Fixed::from_int(r)).into()),
-                ..Default::default()
+                shape: CapsuleShape::new(Fixed::from_int(h), Fixed::from_int(r)).into(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }

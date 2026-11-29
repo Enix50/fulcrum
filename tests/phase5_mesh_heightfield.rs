@@ -2,6 +2,7 @@
 //! Jolt 5.5.1: обе формы статичные, узкая фаза — convex/sphere против
 //! triangles; sub-ID triangle стабилен, пока store не перестраивается.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
     BodyCreationSettings, BodyId, BoxShape, ClosestHitCollector, CompoundChild, Fixed, MeshShape,
     MeshTriangle, MotionType, PhysicsSystem, Quat, Ray, Shape, SphereShape, SubShapeId, Vec3,
@@ -36,8 +37,14 @@ fn flat_field(world: &mut PhysicsSystem) -> fulcrum::HeightFieldShape {
 fn static_body(world: &mut PhysicsSystem, shape: Shape) -> BodyId {
     world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Static,
-        shape: Some(shape),
-        ..Default::default()
+        shape: shape,
+        position: Vec3::zero(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -46,8 +53,12 @@ fn dynamic_body(world: &mut PhysicsSystem, shape: Shape, y: Fixed) -> BodyId {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, y, Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(shape),
-        ..Default::default()
+        shape: shape,
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -107,8 +118,12 @@ fn sphere_rests_on_flat_height_field() {
             Fixed::from_f64(0.25),
         ),
         mass: Fixed::ONE,
-        shape: Some(SphereShape::new(Fixed::from_f64(0.5)).into()),
-        ..Default::default()
+        shape: SphereShape::new(Fixed::from_f64(0.5)).into(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
     let sub = sub_id_of_pair(&world, floor, sphere);
     for _ in 0..STEPS {
@@ -173,8 +188,12 @@ fn mesh_ignores_backface_contacts() {
             Fixed::from_f64(0.25),
         ),
         mass: Fixed::ONE,
-        shape: Some(SphereShape::new(Fixed::from_f64(0.5)).into()),
-        ..Default::default()
+        shape: SphereShape::new(Fixed::from_f64(0.5)).into(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
 
     world.step();

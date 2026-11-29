@@ -11,7 +11,7 @@ use crate::vec3::Vec3;
 #[inline]
 pub fn sphere_radius(body: &Body) -> Option<Fixed> {
     match body.shape {
-        Some(Shape::Sphere(s)) => Some(s.radius),
+        Shape::Sphere(s) => Some(s.radius),
         _ => None,
     }
 }
@@ -19,15 +19,18 @@ pub fn sphere_radius(body: &Body) -> Option<Fixed> {
 #[inline]
 pub fn box_half(body: &Body) -> Vec3 {
     match body.shape {
-        Some(Shape::Box(s)) => s.half_extents,
-        _ => body.local_bounds.extent() * Fixed::HALF,
+        Shape::Box(s) => s.half_extents,
+        other => {
+            debug_assert!(false, "box_half: ожидался Box, получен {:?}", other.shape_type());
+            body.local_bounds.extent() * Fixed::HALF
+        }
     }
 }
 
 #[inline]
 pub fn plane_shape(body: &Body) -> Option<PlaneShape> {
     match body.shape {
-        Some(Shape::Plane(s)) => Some(s),
+        Shape::Plane(s) => Some(s),
         _ => None,
     }
 }

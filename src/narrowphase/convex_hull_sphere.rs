@@ -94,7 +94,7 @@ fn closest_point(hull: &ConvexHullShape, p: Vec3) -> (Vec3, Fixed, Fixed, Vec3) 
 pub fn convex_hull_sphere_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     let r = sphere_radius(b)?;
     let hull = match a.shape {
-        Some(Shape::ConvexHull(h)) => h,
+        Shape::ConvexHull(h) => h,
         _ => return None,
     };
     let local = a.rotation.conjugate().rotate_vec3(b.position - a.position);
@@ -123,6 +123,8 @@ pub fn convex_hull_sphere_manifold(a: &Body, b: &Body) -> Option<ContactManifold
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::SphereShape;
@@ -135,8 +137,12 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: pos,
                 mass: Fixed::ONE,
-                shape: Some(shape),
-                ..Default::default()
+                shape: shape,
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }

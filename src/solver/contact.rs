@@ -68,14 +68,16 @@ const GENERAL_CACHE_MAGIC: u32 = 0x4643_4C31; // "FCL1"
 
 /// Глубокое перекрытие (спавн тел в одной точке) не должно уходить в скорость:
 /// баумгарт давал до 4 м/с и «выстреливал» тела, добавляя ~4 Дж кинетики.
-/// Политика включается только для hull/capsule (не для compound), чтобы не сдвинуть
-/// golden-хеши старых сцен на box/sphere; глубокую часть разбирает NGS.
+/// Сейчас политика включена только для general-пар (ConvexHull/Capsule);
+/// глубокую часть разбирает NGS. Расширение на box/sphere/plane и compound —
+/// осознанная смена физики с перепечаткой physics-golden (см. docs/PLAN.md).
 const DEEP_OVERLAP: Fixed = Fixed::from_f64(0.05);
 const DEEP_BIAS_CAP: Fixed = Fixed::from_f64(0.5);
 const DEEP_POSITION_CAP: Fixed = Fixed::from_f64(0.05);
 
-/// Параметры солвера. Политика v0: трение 0.5, упругость выключена (стек),
-/// slop 1 мм, баумгарт 0.2, мягкий шаг на малых проникновениях.
+/// Параметры солвера версии 0: трение 0.5, упругость выключена (стек),
+/// slop 1 мм, баумгарт 0.2, мягкий шаг на малых проникновениях. Значения —
+/// версионируемый physics-golden контракт, а не запрет на смену механики.
 #[derive(Copy, Clone, Debug)]
 pub struct ContactSettings {
 	pub friction: Fixed,
@@ -131,11 +133,12 @@ struct Constraint {
 	/// Сколько точек в многообразии: NGS делит коррекцию поровну между ними,
 	/// иначе 4 точки с одинаковой глубиной дают 4-кратное разведение тел.
 	n_points: usize,
-	/// Пара с общей формой: для неё глубокое перекрытие разбирается позиционно.
-	/// Для box/sphere/plane политика прежняя (сохранение golden-хешей).
+	/// Политика глубокого проникновения: сейчас только ConvexHull/Capsule.
+	/// Расширение на остальные пары требует новой версии physics-golden.
 	deep_policy: bool,
-	/// Для общих пар импульс ищется по локальным точкам, а не по индексу.
-	/// Для остальных пар поле не используется.
+	/// Для general/sub-shape пар импульс ищется по локальным точкам, а не по
+	/// индексу. Для остальных пар пока активен индексный ключ FCL1; перевод
+	/// всех пар на identity — отдельная версия кэша (FCL2).
 	identity: Option<ContactIdentity>,
 }
 
@@ -227,14 +230,14 @@ fn build(
 	for m in manifolds {
 		let (ba, bb) = (bodies.get(m.a), bodies.get(m.b));
 		let general = |body: &Body| matches!(
-			body.shape.map(|s| s.shape_type()),
-			Some(ShapeType::ConvexHull | ShapeType::Capsule));
+			body.shape.shape_type(),
+			ShapeType::ConvexHull | ShapeType::Capsule);
 		// У compound/mesh/heightfield одна пара тел даёт несколько многообразий;
 		// индекс точки в них не совпадает. Локальные координаты едут с
 		// родителем, поэтому по ним импульсы разных под-форм не склеиваются.
 		let positional = |body: &Body| matches!(
-			body.shape.map(|s| s.shape_type()),
-			Some(ShapeType::ConvexHull | ShapeType::Capsule));
+			body.shape.shape_type(),
+			ShapeType::ConvexHull | ShapeType::Capsule);
 		let has_sub_shape = !m.sub_a.is_empty() || !m.sub_b.is_empty();
 		let deep_policy = general(ba) || general(bb);
 		let use_identity = positional(ba) || positional(bb) || has_sub_shape;
@@ -386,6 +389,8 @@ impl ContactConstraintManager {
 	}
 
 	/// Один полный velocity pass: warm start → итерации → подготовка write-кэша.
+	/// Для отрицательной `penetration` солвер ограничивает сближение до
+	/// `gap / FIXED_DT`, не создавая позиционного импульса.
 	pub fn solve_velocity(
 		&mut self,
 		bodies: &mut BodyManager,
@@ -420,7 +425,15 @@ impl ContactConstraintManager {
 				} else {
 					settings.max_bias
 				};
-				let bias = (baum + restitution).min(cap);
+				let mut bias = (baum + restitution).min(cap);
+				if c.penetration < Fixed::ZERO {
+					// Наш якобиан — (v_b - v_a)·n, поэтому цель = min(0, p/dt).
+					// lambda >= 0 означает: пока сближение медленнее цели,
+					// импульс не вводится; при быстром сближении скорость
+					// ограничивается так, чтобы дойти ровно до поверхности.
+					let spec_target = (c.penetration / FIXED_DT).min(Fixed::ZERO);
+					bias = bias + spec_target;
+				}
 				let k = if c.penetration <= settings.slop { c.k_n + settings.softness } else { c.k_n };
 				let lambda = (bias - vn) / k;
 				let next = (c.normal_impulse + lambda).max(Fixed::ZERO);
@@ -593,6 +606,8 @@ impl SaveState for ContactConstraintManager {
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
 	use super::*;
 
 	#[test]
@@ -695,15 +710,26 @@ mod tests {
 		]);
 		let a = bodies.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Static,
-			shape: Some(hull.into()),
-			..Default::default()
-		});
+			shape: hull.into(),
+			position: Vec3::zero(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			mass: Fixed::ONE,
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+});
 		let b = bodies.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			mass: Fixed::ONE,
-			shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
-			..Default::default()
-		});
+			shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+			position: Vec3::zero(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+});
 
 		// Две точки с разными рычагами: в следующем тике порядок в manifolds
 		// поменялся. Индексный кэш перепутал бы импульсы, позиционный — нет.
@@ -752,16 +778,26 @@ mod tests {
 		let mut bodies = BodyManager::new();
 		let floor = bodies.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Static,
-			shape: Some(mesh.into()),
-			..Default::default()
-		});
+			shape: mesh.into(),
+			position: Vec3::zero(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			mass: Fixed::ONE,
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+});
 		let box_body = bodies.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			mass: Fixed::ONE,
 			position: Vec3::new(Fixed::ZERO, Fixed::from_f64(0.49), Fixed::ZERO),
-			shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
-			..Default::default()
-		});
+			shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+});
 
 		// Индекс 0 в FCL1-кэше принадлежит другому triangle: раньше он выдавал
 		// его импульс новому triangle, потому что ключ `(a,b,index)` общий.

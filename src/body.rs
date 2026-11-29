@@ -100,30 +100,12 @@ pub struct BodyCreationSettings {
 	pub angular_velocity: Vec3,
 	/// Масса динамического тела; <= 0 -> трактуем как static (политика Jolt).
 	pub mass: Fixed,
-	/// Запасные bounds, если форма не задана.
-	pub bounds: AABox,
-	/// Форма тела: если Some, bounds и инерция берутся из неё (Jolt: Settings → Shape).
-	pub shape: Option<Shape>,
+	/// Форма тела обязательна: bounds и инерция всегда берутся из неё
+	/// (Jolt: Settings → Shape). Никаких бескодовых тел с одними AABB.
+	pub shape: Shape,
 	pub object_layer: u16,
-	/// Группа для `GroupFilter`. По умолчанию INVALID — сталкивается со всеми.
+	/// Группа для `GroupFilter`. INVALID — сталкивается со всеми.
 	pub collision_group: CollisionGroup,
-}
-
-impl Default for BodyCreationSettings {
-	fn default() -> Self {
-		Self {
-			motion_type: MotionType::Static,
-			position: Vec3::zero(),
-			rotation: Quat::identity(),
-			linear_velocity: Vec3::zero(),
-			angular_velocity: Vec3::zero(),
-			mass: Fixed::ONE,
-			bounds: AABox::zero(),
-			shape: None,
-			object_layer: 0,
-			collision_group: CollisionGroup::INVALID,
-		}
-	}
 }
 
 /// Сфера отслеживания покоя (аналог `JPH::Sphere` в `mSleepTestSpheres`).
@@ -261,11 +243,12 @@ pub struct Body {
 	pub motion_type: MotionType,
 	pub object_layer: u16,
 	/// Группа для `GroupFilter`. Как и форма, относится к статической
-	/// конфигурации сцены: не входит в `StableHash` и `SaveState`, поэтому
-	/// формат FCL1 и golden-хеши остаются прежними.
+	/// конфигурации сцены: не входит в `StableHash` и `SaveState`. Это свойство
+	/// модели, а не попытка сохранить physics-golden.
 	pub collision_group: CollisionGroup,
-	/// Форма (box/sphere/plane). Статичные данные, в хеш состояния не входят.
-	pub shape: Option<Shape>,
+	/// Форма обязательна (Jolt: BodySettings::mShape). Статичные данные,
+	/// в хеш состояния не входят.
+	pub shape: Shape,
 	/// Позиция центра масс (v0: совпадает с origin).
 	/// TODO(phase5): OffsetCenterOfMassShape разводит COM и origin.
 	pub position: Vec3,
@@ -287,39 +270,19 @@ impl Body {
 		debug_assert!(
 			!dynamic || !matches!(
 				settings.shape,
-				Some(
-					Shape::Plane(_)
-						| Shape::StaticCompound(_)
-						| Shape::Mesh(_)
-						| Shape::HeightField(_)
-						| Shape::Triangle(_)
-				)
+				Shape::Plane(_)
+					| Shape::StaticCompound(_)
+					| Shape::Mesh(_)
+					| Shape::HeightField(_)
+					| Shape::Triangle(_)
 			),
 			"Body::new: plane/mesh/heightfield/static compound не могут быть динамическими (JPH MustBeStatic)"
 		);
-		let local_bounds = match settings.shape {
-			Some(shape) => shape.local_bounds(),
-			None => settings.bounds,
-		};
-		let world_bounds = match settings.shape {
-			Some(shape) => shape.world_bounds(settings.position, settings.rotation),
-			None => local_bounds.translated(settings.position),
-		};
+		let local_bounds = settings.shape.local_bounds();
+		let world_bounds = settings.shape.world_bounds(settings.position, settings.rotation);
 		let motion = dynamic.then(|| {
 			let inverse_mass = Fixed::ONE / settings.mass;
-			let inverse_inertia = match settings.shape {
-				Some(shape) => shape.inverse_inertia(settings.mass),
-				None => {
-					// Запасной путь без формы: инерция по bounds (Фаза 1).
-					let e = settings.bounds.extent();
-					let twelve = Fixed::from_int(12);
-					Vec3::new(
-						inverse_mass * twelve / (e.y * e.y + e.z * e.z).max(Fixed::EPSILON),
-						inverse_mass * twelve / (e.x * e.x + e.z * e.z).max(Fixed::EPSILON),
-						inverse_mass * twelve / (e.x * e.x + e.y * e.y).max(Fixed::EPSILON),
-					)
-				}
-			};
+			let inverse_inertia = settings.shape.inverse_inertia(settings.mass);
 			MotionProperties {
 				linear_velocity: settings.linear_velocity,
 				angular_velocity: settings.angular_velocity,
@@ -363,12 +326,9 @@ impl Body {
 		self.motion_type == MotionType::Kinematic
 	}
 
-	/// Мировые bounds из формы (8 углов) или из запасных локальных bounds.
+	/// Мировые bounds из формы (8 повёрнутых углов).
 	pub fn compute_world_bounds(&self) -> AABox {
-		match self.shape {
-			Some(shape) => shape.world_bounds(self.position, self.rotation),
-			None => self.local_bounds.translated(self.position),
-		}
+		self.shape.world_bounds(self.position, self.rotation)
 	}
 
 	/// Три точки сна Jolt: COM и концы двух главных осей локальных bounds.

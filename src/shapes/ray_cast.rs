@@ -615,8 +615,7 @@ impl PhysicsSystem {
     pub fn cast_ray(&self, ray: Ray, collector: &mut impl RayCastCollector) -> bool {
         let stores = ShapeStores::new(&self.compounds, &self.meshes, &self.height_fields);
         for body in self.bodies.iter() {
-            let Some(shape) = body.shape else { continue };
-            if !shape.cast_ray_in(stores, body.id, body.position, body.rotation, ray, collector) {
+            if !body.shape.cast_ray_in(stores, body.id, body.position, body.rotation, ray, collector) {
                 return false;
             }
         }

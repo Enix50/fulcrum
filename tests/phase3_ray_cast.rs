@@ -1,3 +1,5 @@
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{
     AnyHitCollector, BodyCreationSettings, BoxShape, ClosestHitCollector, Fixed,
     MotionType, PhysicsSystem, PlaneShape, Ray, Shape, SphereShape, Vec3,
@@ -8,8 +10,13 @@ fn add(world: &mut PhysicsSystem, z: f64, shape: Shape) -> fulcrum::BodyId {
     world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Static,
         position: Vec3::new(Fixed::ZERO, Fixed::ZERO, Fixed::from_f64(z)),
-        shape: Some(shape),
-        ..Default::default()
+        shape: shape,
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -53,8 +60,14 @@ fn plane_ray_result_is_bit_stable() {
         let mut world = PhysicsSystem::new();
         world.create_body(&BodyCreationSettings {
             motion_type: MotionType::Static,
-            shape: Some(PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into()),
-            ..Default::default()
+            shape: PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into(),
+            position: Vec3::zero(),
+            rotation: Quat::identity(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
+            mass: Fixed::ONE,
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
         });
         let ray = Ray::new(
             Vec3::new(Fixed::ZERO, Fixed::from_int(3), Fixed::ZERO),

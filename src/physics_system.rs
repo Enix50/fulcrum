@@ -12,26 +12,23 @@
 //!
 //! Интеграция — симплектический Эйлер (Jolt): сначала скорости, потом позиции.
 
-use crate::body::{BodyId, MotionType};
+use crate::body::{Body, BodyId, MotionType};
 use crate::body_manager::BodyManager;
 use crate::broad_phase::{BodyPair, BroadPhase};
-use crate::collision_filter::{
-	AcceptAllGroupFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter,
-	GroupFilter, ObjectLayerPairFilter, ObjectVsBroadPhaseLayerFilter,
-};
+use crate::collision_filter::{AcceptAllGroupFilter, AcceptAllObjectLayerPairFilter, AcceptAllObjectVsBroadPhaseLayerFilter, GroupFilter, ObjectLayerPairFilter, ObjectVsBroadPhaseLayerFilter};
 use crate::hash::{FNV_OFFSET, StableHash};
 use crate::narrowphase::dispatch::CollisionDispatch;
 use crate::narrowphase::manifold::ContactManifold;
+use crate::narrowphase::shape_cast::{ShapeCast, ShapeCastCollector, ShapeCastSettings, cast_sphere_vs_body};
+use crate::narrowphase::sphere_box::sphere_box_manifold_with_margin;
+use crate::narrowphase::util::flip_manifold;
 use crate::prim::Fixed;
 use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
-use crate::shapes::{
-	CompoundChild, HeightFieldShape, HeightFieldStore, MeshShape, MeshStore, MeshTriangle,
-	ShapeStores, StaticCompoundShape, StaticCompoundStore,
-};
+use crate::shapes::{CompoundChild, HeightFieldShape, HeightFieldStore, MeshShape, MeshStore, MeshTriangle, Shape, ShapeStores, ShapeType, StaticCompoundShape, StaticCompoundStore};
 use crate::solver::{ContactConstraintManager, ContactSettings, Islands};
 use crate::vec3::Vec3;
-use crate::{FIXED_DT, FIXED_DT_RAW, MAX_CATCHUP_TICKS};
+use crate::{FIXED_DT, MAX_CATCHUP_TICKS};
 
 /// Настройки мира (аналог JPH PhysicsSettings).
 #[derive(Clone, Debug)]
@@ -64,8 +61,8 @@ pub struct PhysicsSystem {
 	pub broad_phase: BroadPhase,
 	/// Таблица парных функций; v1 покрывает box/sphere/plane через swap-обёртки.
 	pub dispatch: CollisionDispatch,
-	/// Фильтры Jolt: вызываются на пару тел до узкой фазы. По умолчанию всё
-	/// разрешено — старые golden-цепочки не зависят от фильтрации.
+	/// Фильтры Jolt: вызываются на пару тел до узкой фазы. Default —
+	/// Jolt-совместимый мир «всё разрешено», а не способ сохранить хеши.
 	pub object_layer_pair_filter: Box<dyn ObjectLayerPairFilter>,
 	pub object_vs_broad_phase_filter: Box<dyn ObjectVsBroadPhaseLayerFilter>,
 	pub group_filter: Box<dyn GroupFilter>,
@@ -82,6 +79,15 @@ pub struct PhysicsSystem {
 	pub height_fields: HeightFieldStore,
 	/// Накопленная часть реального времени, ещё не превращённая в тики: [0, FIXED_DT).
 	accumulator: Fixed,
+}
+
+/// Классификатор дорогих пар: только real GJK/EPA-путь. Аналитические пары
+/// (капсула/капсула, капсула/сфера, капсула/box, капсула/plane, hull/sphere,
+/// hull/plane) дешевле пересчитать заново, чем кэшировать с неточной глубиной.
+#[inline]
+fn is_general_types(ta: ShapeType, tb: ShapeType) -> bool {
+	let convex = |t| matches!(t, ShapeType::ConvexHull | ShapeType::Box | ShapeType::Capsule);
+	(ta == ShapeType::ConvexHull && convex(tb)) || (tb == ShapeType::ConvexHull && convex(ta))
 }
 
 impl PhysicsSystem {
@@ -119,14 +125,7 @@ impl PhysicsSystem {
 	}
 
 	/// Добавить сетку высот в store и вернуть `Copy`-хендл формы.
-	pub fn create_height_field(
-		&mut self,
-		nx: u32,
-		nz: u32,
-		heights: &[Fixed],
-		origin: Vec3,
-		step: Vec3,
-	) -> HeightFieldShape {
+	pub fn create_height_field(&mut self, nx: u32, nz: u32, heights: &[Fixed], origin: Vec3, step: Vec3) -> HeightFieldShape {
 		self.height_fields.add(nx, nz, heights, origin, step)
 	}
 
@@ -136,10 +135,7 @@ impl PhysicsSystem {
 		self.object_layer_pair_filter = Box::new(filter);
 	}
 
-	pub fn set_object_vs_broad_phase_filter(
-		&mut self,
-		filter: impl ObjectVsBroadPhaseLayerFilter + 'static,
-	) {
+	pub fn set_object_vs_broad_phase_filter(&mut self, filter: impl ObjectVsBroadPhaseLayerFilter + 'static) {
 		self.object_vs_broad_phase_filter = Box::new(filter);
 	}
 
@@ -152,27 +148,56 @@ impl PhysicsSystem {
 		self.contacts.drop_body(id);
 	}
 
+	/// Jolt `NarrowPhaseQuery::CastShape` (`NarrowPhaseQuery.cpp:312-386`) в
+	/// узком первом срезе: sweep сферы по sphere/box/plane. Broad phase —
+	/// детерминированный обход AABB всех тел в порядке `BodyId::raw`, с тем же
+	/// early-out, что у Jolt `CastShapeCollector::GetEarlyOutFraction`.
+	/// Возвращает `false`, если collector остановил обход.
+	pub fn cast_shape(&self, cast: ShapeCast, settings: ShapeCastSettings, collector: &mut dyn ShapeCastCollector) -> bool {
+		let bounds = cast.world_bounds();
+		let mut ids: Vec<BodyId> = self.bodies.iter().filter(|body| body.world_bounds.intersects(&bounds)).map(|body| body.id).collect();
+		ids.sort_unstable_by_key(|id| id.raw());
+		for id in ids {
+			let body = self.bodies.get(id);
+			let early_out = collector.early_out_fraction();
+			if let Some(hit) = cast_sphere_vs_body(&cast, body, settings, early_out) {
+				if !collector.add_hit(hit) {
+					return false;
+				}
+			}
+		}
+		true
+	}
+
 	/// Один фиксированный тик. Время не принимается: шаг = `FIXED_DT`.
 	/// Детерминизм: порядок пар — (a, b) по raw id, порядок точек — сортировка
 	/// в многообразии, порядок тел — слоты BodyManager.
+	///
+	/// Jolt-style speculative contacts включены всегда: широкие пары ищутся
+	/// с зазором, а разделённая sphere/box даёт отрицательную `penetration`
+	/// только в velocity-солвере. NGS и FCL1 остаются прежними.
 	pub fn step(&mut self) {
 		self.wake_from_broadphase();
 		self.apply_gravity();
 		self.integrate_velocities(); // затухание до солвера, как в Jolt
 
 		let settings = self.settings.contact;
-		let manifolds = self.collect_manifolds();
+		let manifolds = self.collect_manifolds_for_velocity();
 		self.contacts.solve_velocity(&mut self.bodies, &manifolds, &settings);
 
 		self.integrate_positions();
-		// NGS: пересчитываем многообразия под новые позиции на каждую итерацию.
-		// Если все точки уже в slop, solve_position_once всё равно ничего не
-		// сделает — не тратим на это полный проход narrow phase.
+		// Jolt: NGS решает по контактам из collision-фазы и не вызывает narrow
+		// phase повторно. Для дорогих general-пар (hull/capsule) переиспользуем
+		// многообразия velocity-фазы; остальные пары по-прежнему пересчитываются
+		// под новые позиции — их narrow phase дешёвый. Если все точки уже в slop,
+		// solve_position_once ничего не сделает — early-out как раньше.
+		// Speculative-зазор сюда не попадает: отрицательная глубина не создаёт
+		// позиционной коррекции.
+		let cached_general: Vec<ContactManifold> = manifolds.iter().filter(|m| Self::is_general_pair(self.bodies.get(m.a), self.bodies.get(m.b))).cloned().collect();
 		for _ in 0..settings.position_iterations {
-			let current = self.collect_manifolds();
-			let needs_correction = current
-				.iter()
-				.any(|m| m.points.iter().any(|p| p.penetration > settings.slop));
+			let mut current = self.collect_manifolds_without_general();
+			current.extend(cached_general.iter().cloned());
+			let needs_correction = current.iter().any(|m| m.points.iter().any(|p| p.penetration > settings.slop));
 			if !needs_correction {
 				break;
 			}
@@ -189,15 +214,15 @@ impl PhysicsSystem {
 		assert!(elapsed >= Fixed::ZERO, "advance: elapsed не может быть отрицательным");
 		self.accumulator = self.accumulator + elapsed;
 
-		let missed = (self.accumulator.raw() / FIXED_DT_RAW) as u32;
+		let missed = (self.accumulator.raw() / FIXED_DT.raw()) as u32;
 		let steps = missed.min(MAX_CATCHUP_TICKS);
 		for _ in 0..steps {
 			self.step();
 		}
-		self.accumulator = Fixed::from_raw(self.accumulator.raw() - steps as i64 * FIXED_DT_RAW);
+		self.accumulator = Fixed::from_raw(self.accumulator.raw() - steps as i64 * FIXED_DT.raw());
 		// Фриз длиннее лимита: хвост отбрасывается, иначе кадр никогда не догонит.
 		if self.accumulator >= FIXED_DT {
-			self.accumulator = Fixed::from_raw(self.accumulator.raw() % FIXED_DT_RAW);
+			self.accumulator = Fixed::from_raw(self.accumulator.raw() % FIXED_DT.raw());
 		}
 		steps
 	}
@@ -271,8 +296,7 @@ impl PhysicsSystem {
 		};
 		self.object_layer_pair_filter.should_collide(a.object_layer, b.object_layer)
 			&& self.object_layer_pair_filter.should_collide(b.object_layer, a.object_layer)
-			&& self.object_vs_broad_phase_filter
-				.should_collide(query.object_layer, self.broad_phase.layer_of(target))
+			&& self.object_vs_broad_phase_filter.should_collide(query.object_layer, self.broad_phase.layer_of(target))
 			&& self.group_filter.can_collide(a.collision_group, b.collision_group)
 			&& self.group_filter.can_collide(b.collision_group, a.collision_group)
 	}
@@ -305,10 +329,72 @@ impl PhysicsSystem {
 	pub fn collect_manifolds(&self) -> Vec<ContactManifold> {
 		let mut pairs = Vec::new();
 		self.collect_pairs(&mut pairs);
-		let mut out = Vec::with_capacity(pairs.len());
-		for pair in pairs {
+		self.manifolds_from_pairs(&pairs)
+	}
+
+	/// Пары, идущие через дорогой общий GJK/EPA: hull против hull/box/capsule.
+	/// Jolt такой контакт считает один раз за кадр и переиспользует в NGS.
+	/// Аналитические пары (все капсульные, hull/sphere, hull/plane) дешёвые и
+	/// продолжают пересчитываться — их кэширование сдвигает равновесие.
+	#[inline]
+	fn is_general_pair(a: &Body, b: &Body) -> bool {
+		is_general_types(a.shape.shape_type(), b.shape.shape_type())
+	}
+
+	/// NGS-версия сбора: broadphase тот же, но general-пары не идут в narrow
+	/// phase — их многообразия берутся из кэша velocity-фазы.
+	fn collect_manifolds_without_general(&self) -> Vec<ContactManifold> {
+		let mut pairs = Vec::new();
+		self.collect_pairs(&mut pairs);
+		self.manifolds_from_pairs_filtered(&pairs, true)
+	}
+
+	/// Пересекающиеся пары идут обычным dispatch-путём. Разделённые пары из
+	/// расширенного broadphase получают speculative-точку только для пока
+	/// поддерживаемой геометрии (sphere/box). Это граница текущего среза,
+	/// а не запрет на перепечатку physics-golden при расширении на другие формы.
+	fn collect_manifolds_for_velocity(&self) -> Vec<ContactManifold> {
+		let margin = self.settings.speculative_contact_distance;
+		let mut pairs = Vec::new();
+		self.collect_pairs(&mut pairs);
+		let mut out = self.manifolds_from_pairs(&pairs);
+
+		let mut margin_pairs = Vec::new();
+		self.collect_pairs_with_margin(margin, &mut margin_pairs);
+		let mut intersecting: Vec<(u32, u32)> = pairs.iter().map(|p| (p.a.raw(), p.b.raw())).collect();
+		intersecting.sort_unstable();
+		for pair in margin_pairs {
+			let key = (pair.a.raw(), pair.b.raw());
+			if intersecting.binary_search(&key).is_ok() {
+				continue;
+			}
 			let a = self.bodies.get(pair.a);
 			let b = self.bodies.get(pair.b);
+			if (a.is_dynamic() && !a.is_active) || (b.is_dynamic() && !b.is_active) {
+				continue;
+			}
+			if !a.is_dynamic() && !b.is_dynamic() {
+				continue;
+			}
+			if let Some(manifold) = self.speculative_manifold(a, b, margin) {
+				out.push(manifold);
+			}
+		}
+		out
+	}
+
+	fn manifolds_from_pairs(&self, pairs: &[BodyPair]) -> Vec<ContactManifold> {
+		self.manifolds_from_pairs_filtered(pairs, false)
+	}
+
+	fn manifolds_from_pairs_filtered(&self, pairs: &[BodyPair], skip_general: bool) -> Vec<ContactManifold> {
+		let mut out = Vec::with_capacity(pairs.len());
+		for &pair in pairs {
+			let a = self.bodies.get(pair.a);
+			let b = self.bodies.get(pair.b);
+			if skip_general && Self::is_general_pair(a, b) {
+				continue;
+			}
 			// Спящие динамические тела не участвуют в солвере: их будит
 			// бродфаза до узкой фазы. Static/kinematic не спят по is_active.
 			if (a.is_dynamic() && !a.is_active) || (b.is_dynamic() && !b.is_active) {
@@ -323,8 +409,19 @@ impl PhysicsSystem {
 		out
 	}
 
+	/// Первый срез speculative-геометрии: только sphere/box и box/sphere.
+	/// Вызывается лишь для пар, которые не пересеклись в обычном broadphase.
+	fn speculative_manifold(&self, a: &crate::body::Body, b: &crate::body::Body, margin: Fixed) -> Option<ContactManifold> {
+		match (a.shape, b.shape) {
+			(Shape::Sphere(_), Shape::Box(_)) => sphere_box_manifold_with_margin(a, b, margin),
+			(Shape::Box(_), Shape::Sphere(_)) => sphere_box_manifold_with_margin(b, a, margin).map(flip_manifold),
+			_ => None,
+		}
+	}
+
 	/// Сон по островам: всё дерево засыпает только когда все его тела готовы.
-	/// Для одиночного тела повторяет v0 побитно (golden Фазы 1 не сдвигается).
+	/// Многообразия приходят до интеграции/NGS — текущая версия политики сна,
+	/// а не ухищрение ради golden Фазы 1.
 	fn update_sleep_state(&mut self, manifolds: &[ContactManifold]) {
 		let mut islands = Islands::new(self.bodies.slot_len());
 		for m in manifolds {
@@ -380,6 +477,15 @@ impl PhysicsSystem {
 		out.retain(|&pair| self.pair_allowed(pair));
 	}
 
+	/// Те же пары, но с расширением bounds на `margin` — вход для sparse
+	/// speculative contacts. Порядок и фильтры полностью совпадают с обычным
+	/// `collect_pairs`, меняется только зазор broad-phase.
+	pub fn collect_pairs_with_margin(&self, margin: Fixed, out: &mut Vec<BodyPair>) {
+		let refs: Vec<_> = self.bodies.iter().collect();
+		self.broad_phase.find_pairs_with_margin(&refs, margin, out);
+		out.retain(|&pair| self.pair_allowed(pair));
+	}
+
 	/// Хеш состояния мира — хеш-цепочки детерминизма (Jolt: DeterminismLog).
 	/// Порядок: по индексам слотов (не по порядку создания — по плотности).
 	pub fn state_hash(&self) -> u64 {
@@ -411,5 +517,34 @@ impl SaveState for PhysicsSystem {
 		self.contacts.restore_state(recorder)?;
 		self.accumulator.restore_state(recorder)?;
 		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::is_general_types;
+	use crate::shapes::ShapeType;
+
+	#[test]
+	fn ngs_cache_only_skips_real_gjk_epa_pairs() {
+		let h = ShapeType::ConvexHull;
+		let c = ShapeType::Capsule;
+		let b = ShapeType::Box;
+		let s = ShapeType::Sphere;
+		let p = ShapeType::Plane;
+		assert!(is_general_types(h, h));
+		assert!(is_general_types(h, b));
+		assert!(is_general_types(b, h));
+		assert!(is_general_types(h, c));
+		assert!(is_general_types(c, h));
+		// Аналитические пары должны пересчитываться: кэш сдвигает равновесие
+		// капсульной пирамиды (нижнее бревно уезжало на 1 м по z).
+		assert!(!is_general_types(c, c));
+		assert!(!is_general_types(c, b));
+		assert!(!is_general_types(c, s));
+		assert!(!is_general_types(c, p));
+		assert!(!is_general_types(h, s));
+		assert!(!is_general_types(h, p));
+		assert!(!is_general_types(b, b));
 	}
 }

@@ -133,8 +133,8 @@ impl ConvexHullShape {
     }
 
     /// Пока аппроксимация по локальному AABB (как у box). Точные массовые
-    /// свойства выпуклой оболочки — отдельный пункт Фазы 5; на биты симуляции
-    /// это не влияет, пока форма не участвует в golden-сценах.
+    /// свойства выпуклой оболочки — отдельная работа; она меняет физику и
+    /// поэтому перепечатывает physics-golden по политике в docs/PLAN.md.
     pub fn inverse_inertia(&self, mass: Fixed) -> Vec3 {
         let half = self.local_bounds().extent() * Fixed::HALF;
         BoxShape::new(half).inverse_inertia(mass)

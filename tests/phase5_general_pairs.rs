@@ -3,6 +3,8 @@
 //! темпоральные (импульс/рычаг меняются между тиками), поэтому тесты здесь
 //! гоняют `step()` с кэшем контактов, а не только posed-вызов `collide`.
 
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{
 	Body, BodyCreationSettings, CapsuleShape, ConvexHullShape, Fixed, MotionType, PhysicsSystem,
 	PlaneShape, Vec3,
@@ -23,8 +25,13 @@ fn world_with_floor() -> PhysicsSystem {
 	w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Static,
 		position: Vec3::zero(),
-		shape: Some(PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into()),
-		..Default::default()
+		shape: PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		mass: Fixed::ONE,
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	w
 }
@@ -55,16 +62,23 @@ fn hull_hull_does_not_inject_energy() {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(Fixed::ZERO, Fixed::from_int(2), Fixed::ZERO),
 		mass: Fixed::ONE,
-		shape: Some(hull().into()),
-		..Default::default()
+		shape: hull().into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let top = w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(Fixed::from_f64(0.15), Fixed::from_f64(4.1), Fixed::from_f64(0.1)),
 		angular_velocity: Vec3::new(Fixed::from_f64(0.3), Fixed::ZERO, Fixed::from_f64(0.2)),
 		mass: Fixed::ONE,
-		shape: Some(hull().into()),
-		..Default::default()
+		shape: hull().into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let start_energy = energy(w.bodies.get(top));
 	let mut max_gain = 0.0f64;
@@ -101,15 +115,23 @@ fn coincident_hull_capsule_spawn_deep_overlap_resolves_deterministically() {
 			motion_type: MotionType::Dynamic,
 			position: start,
 			mass: Fixed::ONE,
-			shape: Some(hull().into()),
-			..Default::default()
+			shape: hull().into(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		});
 		let capsule_id = w.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			position: start,
 			mass: Fixed::ONE,
-			shape: Some(CapsuleShape::new(Fixed::HALF, Fixed::HALF).into()),
-			..Default::default()
+			shape: CapsuleShape::new(Fixed::HALF, Fixed::HALF).into(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		});
 		// Глубокое перекрытие разбирается позиционно (NGS), поэтому здесь
 		// сравниваем только кинетику: потенциальная энергия меняется легально.

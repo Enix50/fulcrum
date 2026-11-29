@@ -18,10 +18,12 @@ fn overlapping_pair(
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, Fixed::from_f64(y), Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
+        shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
         object_layer: layer,
         collision_group: group,
-        ..Default::default()
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
     };
     let a = world.create_body(&make(0.0, layer_a, group_a));
     let b = world.create_body(&make(0.9, layer_b, group_b));
@@ -162,17 +164,25 @@ fn filtered_compound_pair_emits_no_manifolds() {
     )]);
     let compound = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Static,
-        shape: Some(Shape::StaticCompound(handle)),
+        shape: Shape::StaticCompound(handle),
         object_layer: 0,
-        ..Default::default()
+        position: Vec3::zero(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        collision_group: CollisionGroup::INVALID,
     });
     let sphere = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, Fixed::from_f64(0.9), Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(SphereShape::new(Fixed::from_f64(0.5)).into()),
+        shape: SphereShape::new(Fixed::from_f64(0.5)).into(),
         object_layer: 1,
-        ..Default::default()
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        collision_group: CollisionGroup::INVALID,
     });
 
     world.set_object_layer_pair_filter(ObjectLayerPairFilterTable::new(2));

@@ -3,6 +3,8 @@
 //! не вылетает за пределы сцены, не даёт переполнения Fixed и что два
 //! прогона бит-совпадают. Это дополняет posed-тесты dispatch из Фаз 3/4/5.
 
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{
 	BodyCreationSettings, BodyId, BoxShape, CapsuleShape, ConvexHullShape, Fixed, MotionType,
 	PhysicsSystem, PlaneShape, Shape, ShapeType, SphereShape, Vec3,
@@ -55,8 +57,12 @@ fn add(world: &mut PhysicsSystem, t: ShapeType, motion: MotionType, y: f64) -> B
 		motion_type: motion,
 		position: Vec3::new(Fixed::ZERO, Fixed::from_f64(y), Fixed::ZERO),
 		mass: Fixed::ONE,
-		shape: Some(shape(t)),
-		..Default::default()
+		shape: shape(t),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	})
 }
 

@@ -1,5 +1,7 @@
 //! Фаза 2: контактный солвер, warm starting и острова на стопке ящиков.
 
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::recorder::{SaveState, StateRecorder};
 use fulcrum::{
     BodyCreationSettings, BodyId, BoxShape, Fixed, MotionType, PhysicsSystem, Vec3,
@@ -25,8 +27,9 @@ fn add_box(
         linear_velocity: Vec3::zero(),
         angular_velocity: Vec3::zero(),
         mass: Fixed::from_f64(mass),
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(half))).into()),
-        ..Default::default()
+        shape: BoxShape::new(Vec3::splat(Fixed::from_f64(half))).into(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -34,11 +37,11 @@ fn make_stack(count: usize) -> (PhysicsSystem, Vec<BodyId>) {
     let mut world = PhysicsSystem::new();
     let ground = add_box(&mut world, MotionType::Static, -1.0, 6.0, 0.0);
     let ground_body = world.bodies.get_mut(ground);
-    ground_body.shape = Some(BoxShape::new(Vec3::new(
+    ground_body.shape = BoxShape::new(Vec3::new(
         Fixed::from_int(6),
         Fixed::from_f64(0.5),
         Fixed::from_int(6),
-    )).into());
+    )).into();
     let mut ids = Vec::new();
     for i in 0..count {
         ids.push(add_box(&mut world, MotionType::Dynamic, i as f64, 0.5, 1.0));
@@ -87,11 +90,11 @@ fn stack_hash_is_bit_reproducible() {
 
 fn add_pyramid(world: &mut PhysicsSystem) -> Vec<(BodyId, f64, f64)> {
     let ground = add_box(world, MotionType::Static, -1.0, 6.0, 0.0);
-    world.bodies.get_mut(ground).shape = Some(BoxShape::new(Vec3::new(
+    world.bodies.get_mut(ground).shape = BoxShape::new(Vec3::new(
         Fixed::from_int(12),
         Fixed::from_f64(0.5),
         Fixed::from_int(12),
-    )).into());
+    )).into();
     let mut out = Vec::new();
     for row in 0..10 {
         let count = 10 - row;
@@ -102,8 +105,12 @@ fn add_pyramid(world: &mut PhysicsSystem) -> Vec<(BodyId, f64, f64)> {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(y), Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
-                ..Default::default()
+                shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             });
             out.push((id, x, y));
         }
@@ -143,18 +150,21 @@ fn restitution_bounces_above_threshold() {
     world.settings.contact.friction = Fixed::ZERO;
 
     let ground = add_box(&mut world, MotionType::Static, -1.0, 6.0, 0.0);
-    world.bodies.get_mut(ground).shape = Some(BoxShape::new(Vec3::new(
+    world.bodies.get_mut(ground).shape = BoxShape::new(Vec3::new(
         Fixed::from_int(6),
         Fixed::from_f64(0.5),
         Fixed::from_int(6),
-    )).into());
+    )).into();
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, Fixed::ONE, Fixed::ZERO),
         linear_velocity: Vec3::new(Fixed::ZERO, Fixed::from_int(-2), Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
-        ..Default::default()
+        shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
+        rotation: Quat::identity(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
 
     let mut bounced = false;
@@ -172,18 +182,21 @@ fn restitution_bounces_above_threshold() {
 fn friction_stops_horizontal_slide() {
     let mut world = PhysicsSystem::new();
     let ground = add_box(&mut world, MotionType::Static, -1.0, 6.0, 0.0);
-    world.bodies.get_mut(ground).shape = Some(BoxShape::new(Vec3::new(
+    world.bodies.get_mut(ground).shape = BoxShape::new(Vec3::new(
         Fixed::from_int(6),
         Fixed::from_f64(0.5),
         Fixed::from_int(6),
-    )).into());
+    )).into();
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::zero(),
         linear_velocity: Vec3::new(Fixed::from_int(2), Fixed::ZERO, Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
-        ..Default::default()
+        shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
+        rotation: Quat::identity(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
 
     for _ in 0..180 {

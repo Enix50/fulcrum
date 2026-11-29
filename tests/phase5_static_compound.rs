@@ -2,6 +2,7 @@
 //! Проверяем геометрию и дискриминант, не трогая контактный путь — старые
 //! golden-сцены обязаны остаться бит-в-бит прежними.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
     BodyCreationSettings, BoxShape, CompoundChild, Fixed, MotionType, PhysicsSystem, Quat, Shape,
     ShapeType, Vec3,
@@ -47,8 +48,13 @@ fn compound_bounds_are_union_of_children_and_follow_body_transform() {
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Static,
         position: Vec3::new(Fixed::from_int(10), Fixed::ZERO, Fixed::ZERO),
-        shape: Some(handle.into()),
-        ..Default::default()
+        shape: handle.into(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
     let body = world.bodies.get(id);
     assert_eq!(body.world_bounds.min.x, Fixed::from_f64(8.5));
@@ -64,8 +70,13 @@ fn old_dynamic_state_hash_is_unchanged_by_compound_store() {
     let settings = BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, Fixed::from_f64(3.0), Fixed::ZERO),
-        shape: Some(BoxShape::from_extent(Vec3::splat(Fixed::ONE)).into()),
-        ..Default::default()
+        shape: BoxShape::from_extent(Vec3::splat(Fixed::ONE)).into(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     };
     a.create_body(&settings);
     b.create_body(&settings);
@@ -84,8 +95,12 @@ fn dynamic_sphere(world: &mut PhysicsSystem, x: Fixed) -> BodyId {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(x, Fixed::from_f64(0.9), Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(SphereShape::new(Fixed::from_f64(0.5)).into()),
-        ..Default::default()
+        shape: SphereShape::new(Fixed::from_f64(0.5)).into(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -93,8 +108,14 @@ fn static_compound(world: &mut PhysicsSystem) -> BodyId {
     let handle = world.create_static_compound(&[box_child(-Fixed::ONE), box_child(Fixed::ONE)]);
     world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Static,
-        shape: Some(handle.into()),
-        ..Default::default()
+        shape: handle.into(),
+        position: Vec3::zero(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -149,16 +170,24 @@ fn compound_child_transform_matches_standalone_child() {
                 motion_type: MotionType::Static,
                 position: compound_position,
                 rotation: compound_rotation,
-                shape: Some(handle.into()),
-                ..Default::default()
+                shape: handle.into(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                mass: Fixed::ONE,
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             })
         } else {
             world.create_body(&BodyCreationSettings {
                 motion_type: MotionType::Static,
                 position: local.world_position(compound_position, compound_rotation),
                 rotation: local.world_rotation(compound_rotation),
-                shape: Some(local.shape),
-                ..Default::default()
+                shape: local.shape,
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                mass: Fixed::ONE,
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             })
         };
         let child_position = local.world_position(compound_position, compound_rotation);
@@ -166,8 +195,12 @@ fn compound_child_transform_matches_standalone_child() {
             motion_type: MotionType::Dynamic,
             position: child_position + Vec3::new(Fixed::ZERO, Fixed::from_f64(0.9), Fixed::ZERO),
             mass: Fixed::ONE,
-            shape: Some(SphereShape::new(Fixed::from_f64(0.5)).into()),
-            ..Default::default()
+            shape: SphereShape::new(Fixed::from_f64(0.5)).into(),
+            rotation: Quat::identity(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
         });
         world.collect_manifolds().into_iter()
             .find(|m| m.a == shape_id && m.b == sphere)
@@ -199,15 +232,25 @@ fn multiple_children_emit_deterministic_manifolds() {
         let handle = world.create_static_compound(&[box_child(Fixed::ZERO), box_child(Fixed::from_f64(1.2))]);
         let compound = world.create_body(&BodyCreationSettings {
             motion_type: MotionType::Static,
-            shape: Some(handle.into()),
-            ..Default::default()
+            shape: handle.into(),
+            position: Vec3::zero(),
+            rotation: Quat::identity(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
+            mass: Fixed::ONE,
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
         });
         let box_id = world.create_body(&BodyCreationSettings {
             motion_type: MotionType::Dynamic,
             position: Vec3::new(Fixed::from_f64(0.6), Fixed::from_f64(0.9), Fixed::ZERO),
             mass: Fixed::ONE,
-            shape: Some(BoxShape::from_extent(Vec3::splat(Fixed::ONE)).into()),
-            ..Default::default()
+            shape: BoxShape::from_extent(Vec3::splat(Fixed::ONE)).into(),
+            rotation: Quat::identity(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
         });
         let manifolds = world.collect_manifolds().into_iter()
             .filter(|m| m.a == compound && m.b == box_id)

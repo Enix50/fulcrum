@@ -116,7 +116,7 @@ fn contained_mtv(p: Vec3, q: Vec3, half: Vec3, radius: Fixed) -> (Vec3, Fixed, V
 
 pub fn capsule_box_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     let (pa, qa, radius) = capsule_segment(a)?;
-    let Shape::Box(box_shape) = b.shape? else { return None };
+    let Shape::Box(box_shape) = b.shape else { return None };
     let inv = b.rotation.conjugate();
     let to_local = |v: Vec3| inv.rotate_vec3(v - b.position);
     let p = to_local(pa);
@@ -152,6 +152,8 @@ pub fn capsule_box_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::BoxShape;
@@ -163,8 +165,12 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(x, Fixed::ZERO, Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(crate::shapes::CapsuleShape::new(Fixed::from_int(h), Fixed::from_int(r)).into()),
-                ..Default::default()
+                shape: crate::shapes::CapsuleShape::new(Fixed::from_int(h), Fixed::from_int(r)).into(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }
@@ -175,8 +181,13 @@ mod tests {
             &BodyCreationSettings {
                 motion_type: MotionType::Static,
                 mass: Fixed::ONE,
-                shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
-                ..Default::default()
+                shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+                position: Vec3::zero(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }

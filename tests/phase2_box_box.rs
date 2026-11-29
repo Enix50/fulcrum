@@ -1,5 +1,6 @@
 //! Фаза 2: аналитический box-box — SAT, reference/incident face, клиппинг.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
     box_box_manifold, Body, BodyCreationSettings, BodyId, BoxShape, Fixed, MotionType, Quat, Vec3,
 };
@@ -11,8 +12,12 @@ fn make_box(id: u32, pos: Vec3, half: Vec3, rotation: Quat) -> Body {
             motion_type: MotionType::Static,
             position: pos,
             rotation,
-            shape: Some(BoxShape::new(half).into()),
-            ..Default::default()
+            shape: BoxShape::new(half).into(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
+            mass: Fixed::ONE,
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
         },
     )
 }

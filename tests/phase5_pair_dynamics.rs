@@ -2,6 +2,8 @@
 //! posed-вызовом `dispatch.collide`. Проверяем покой на опоре, отсутствие
 //! переполнения Fixed и бит-детерминизм двух прогонов.
 
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{
 	BodyCreationSettings, BodyId, BoxShape, Fixed, MotionType, PhysicsSystem, PlaneShape,
 	Shape, SphereShape, Vec3,
@@ -12,8 +14,12 @@ fn add(world: &mut PhysicsSystem, motion: MotionType, position: Vec3, shape: Sha
 		motion_type: motion,
 		position,
 		mass: Fixed::ONE,
-		shape: Some(shape),
-		..Default::default()
+		shape: shape,
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	})
 }
 

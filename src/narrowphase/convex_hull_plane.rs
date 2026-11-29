@@ -9,7 +9,7 @@ use crate::prim::Fixed;
 use crate::shapes::Shape;
 
 pub fn convex_hull_plane_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
-    let Shape::ConvexHull(hull) = a.shape? else { return None };
+    let Shape::ConvexHull(hull) = a.shape else { return None };
     let plane = plane_shape(b)?;
     let (n, c) = plane.world_plane(b.position, b.rotation);
     let mut points = Vec::new();
@@ -36,6 +36,8 @@ pub fn convex_hull_plane_manifold(a: &Body, b: &Body) -> Option<ContactManifold>
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::{ConvexHullShape, PlaneShape};
@@ -56,16 +58,26 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::ZERO, Fixed::from_f64(0.5), Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(hull.into()),
-                ..Default::default()
+                shape: hull.into(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         );
         let ground = Body::new(
             BodyId::new(1, 0),
             &BodyCreationSettings {
                 motion_type: MotionType::Static,
-                shape: Some(PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into()),
-                ..Default::default()
+                shape: PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into(),
+                position: Vec3::zero(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                mass: Fixed::ONE,
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         );
         let m = convex_hull_plane_manifold(&body, &ground).unwrap();

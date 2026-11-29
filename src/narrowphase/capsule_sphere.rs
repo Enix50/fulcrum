@@ -44,6 +44,8 @@ pub fn capsule_sphere_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::{CapsuleShape, SphereShape};
@@ -56,8 +58,12 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::from_int(x), Fixed::ZERO, Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(CapsuleShape::new(Fixed::from_int(h), Fixed::from_int(r)).into()),
-                ..Default::default()
+                shape: CapsuleShape::new(Fixed::from_int(h), Fixed::from_int(r)).into(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }
@@ -69,8 +75,12 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::from_int(x), Fixed::ZERO, Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(SphereShape::new(Fixed::from_int(r)).into()),
-                ..Default::default()
+                shape: SphereShape::new(Fixed::from_int(r)).into(),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }

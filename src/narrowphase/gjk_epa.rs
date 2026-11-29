@@ -12,7 +12,7 @@ use crate::narrowphase::face_clip;
 use crate::narrowphase::manifold::{ContactManifold, ContactPoint};
 use crate::narrowphase::util::flip_manifold;
 use crate::prim::Fixed;
-use crate::shapes::{BoxShape, Shape};
+use crate::shapes::Shape;
 use crate::vec3::Vec3;
 
 const MAX_ITERS: usize = 24;
@@ -23,13 +23,11 @@ const EPS: Fixed = Fixed::from_raw(4);
 /// начало координат лежит на границе/внутри облака. 1 ulp ≈ 0.015 мм.
 const TOUCH_EPS_SQ: Fixed = Fixed::from_raw(1);
 
-/// Мировая support-точка. Для тел Фазы 1 без формы сохраняем box-fallback,
-/// чтобы общий путь не менял биты старых сцен.
+/// Мировая support-точка. Форма у тела обязательна, fallback-пути Фазы 1 больше нет.
 fn world_support(body: &Body, dir: Vec3) -> Vec3 {
-    let fallback = Shape::Box(BoxShape::new(body.local_bounds.extent() * Fixed::HALF));
-    let shape = body.shape.unwrap_or(fallback);
     let local_dir = body.rotation.conjugate().rotate_vec3(dir);
-    let local = shape
+    let local = body
+        .shape
         .convex_support(local_dir)
         .expect("GJK: плоскость не является ограниченной выпуклой формой");
     body.rotation.rotate_vec3(local) + body.position
@@ -242,9 +240,9 @@ fn nearest_hull_face(points: &[SupportPoint]) -> Option<Face> {
 
 /// Вершины опорной грани B на языке локальных координат. У куба — восемь
 /// углов, у оболочки — заданное облако; остальные формы гладкие.
-fn flat_vertices(shape: Option<Shape>, bounds_local: crate::aabox::AABox) -> Vec<Vec3> {
+fn flat_vertices(shape: Shape) -> Vec<Vec3> {
     match shape {
-        Some(Shape::Box(box_shape)) => {
+        Shape::Box(box_shape) => {
             let h = box_shape.half_extents;
             let mut out = Vec::with_capacity(8);
             for sx in [-Fixed::ONE, Fixed::ONE] {
@@ -256,19 +254,7 @@ fn flat_vertices(shape: Option<Shape>, bounds_local: crate::aabox::AABox) -> Vec
             }
             out
         }
-        Some(Shape::ConvexHull(hull)) => hull.points().to_vec(),
-        None => {
-            let h = bounds_local.extent() * Fixed::HALF;
-            let mut out = Vec::with_capacity(8);
-            for sx in [-Fixed::ONE, Fixed::ONE] {
-                for sy in [-Fixed::ONE, Fixed::ONE] {
-                    for sz in [-Fixed::ONE, Fixed::ONE] {
-                        out.push(Vec3::new(h.x * sx, h.y * sy, h.z * sz));
-                    }
-                }
-            }
-            out
-        }
+        Shape::ConvexHull(hull) => hull.points().to_vec(),
         _ => Vec::new(),
     }
 }
@@ -277,7 +263,7 @@ fn flat_vertices(shape: Option<Shape>, bounds_local: crate::aabox::AABox) -> Vec
 /// Проекция на бесконечную плоскость уводила контакт на 1.3 м выше оболочки
 /// при наклонённой normal — солвер получал огромный рычаг и выбрасывал тело.
 fn closest_on_support_face(b: &Body, dir: Vec3, target: Vec3) -> Vec3 {
-    let vertices = flat_vertices(b.shape, b.local_bounds);
+    let vertices = flat_vertices(b.shape);
     if vertices.is_empty() {
         return target;
     }
@@ -384,14 +370,15 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
     // проекция на бесконечную плоскость уводила контакт на 1.3 м за пределы
     // треугольной грани, и солвер выбрасывал тело огромным рычагом; одна
     // опорная вершина прыгала по углам. Кладём точку на реальную грань B —
-    // ближе к опорной области A. У куба грань осевая, прежняя проекция
-    // сохранена: она не сдвигает демо-сцены hull/box.
+    // ближе к опорной области A. У куба грань осевая, поэтому сохранена
+    // проекция на неё; это решение версионируется вместе с demo-replay,
+    // а не ради старого хеша.
     // У сферы/капсулы опора гладкая: тангенциальный сдвиг увёл бы точку с
     // поверхности, поэтому там остаётся опорная точка B.
-    let smooth_support_b = matches!(b.shape, Some(Shape::Sphere(_) | Shape::Capsule(_)));
+    let smooth_support_b = matches!(b.shape, Shape::Sphere(_) | Shape::Capsule(_));
     let point = if smooth_support_b {
         if let Some(s) = refined_support { s.pb } else { pb_face }
-    } else if matches!(b.shape, Some(Shape::Box(_))) {
+    } else if matches!(b.shape, Shape::Box(_)) {
         // Опорная плоскость куба фиксирована: проекция pa на неё даёт
         // непрерывный рычаг и при одиночном контакте на перевисе.
         let (pa, b_plane) = if let Some(s) = refined_support {
@@ -411,7 +398,7 @@ fn epa(a: &Body, b: &Body, initial: &[SupportPoint]) -> Option<(Vec3, Fixed, Vec
 /// вне опорных граней обеих форм; вершина оболочки за ребром давала фантомный
 /// рычаг и удерживала тело в воздухе.
 fn on_box_face(b: &Body, point: Vec3, n: Vec3) -> bool {
-    let Some(Shape::Box(box_shape)) = b.shape else {
+    let Shape::Box(box_shape) = b.shape else {
         return true;
     };
     let inv_rot = b.rotation.conjugate();
@@ -440,7 +427,7 @@ fn on_box_face(b: &Body, point: Vec3, n: Vec3) -> bool {
 /// действительно попадает на грань. Вершина за ребром раньше давала фантомную
 /// опору: COM оказывался внутри фиктивного полигона и тело висело в воздухе.
 fn legacy_hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) -> Vec<ContactPoint> {
-    let vertices = flat_vertices(a.shape, a.local_bounds);
+    let vertices = flat_vertices(a.shape);
     if vertices.is_empty() {
         return if on_box_face(b, fallback, n) {
             vec![ContactPoint::new(fallback, depth)]
@@ -502,7 +489,7 @@ fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3) ->
 pub fn convex_convex_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
     let points = gjk(a, b)?;
     let (n, penetration, point) = epa(a, b, &points)?;
-    let points = if matches!((a.shape, b.shape), (Some(Shape::ConvexHull(_)), Some(Shape::Box(_)))) {
+    let points = if matches!((a.shape, b.shape), (Shape::ConvexHull(_), Shape::Box(_))) {
         hull_box_points(a, b, n, penetration, point)
     } else {
         vec![ContactPoint::new(point, penetration)]
@@ -524,6 +511,9 @@ pub fn convex_convex_swapped(a: &Body, b: &Body) -> Option<ContactManifold> {
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
+    use crate::shapes::BoxShape;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::{CapsuleShape, ConvexHullShape, SphereShape};
@@ -535,8 +525,12 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: Vec3::new(Fixed::ZERO, Fixed::from_f64(y), Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(shape),
-                ..Default::default()
+                shape: shape,
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }
@@ -620,8 +614,12 @@ mod tests {
                 motion_type: MotionType::Static,
                 position: Vec3::new(Fixed::ZERO, Fixed::from_int(1), Fixed::ZERO),
                 mass: Fixed::ONE,
-                shape: Some(Shape::Box(BoxShape::new(Vec3::splat(Fixed::ONE)))),
-                ..Default::default()
+                shape: Shape::Box(BoxShape::new(Vec3::splat(Fixed::ONE))),
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         );
         let contact_at = |yaw: f64| -> Vec3 {
@@ -632,8 +630,11 @@ mod tests {
                     position: Vec3::new(Fixed::from_f64(0.25), Fixed::from_f64(2.99), Fixed::from_f64(0.25)),
                     rotation: crate::quat::Quat::from_axis_angle(Vec3::axis_y(), Fixed::from_f64(yaw)),
                     mass: Fixed::ONE,
-                    shape: Some(hull.into()),
-                    ..Default::default()
+                    shape: hull.into(),
+                    linear_velocity: Vec3::zero(),
+                    angular_velocity: Vec3::zero(),
+                    object_layer: 0,
+                    collision_group: CollisionGroup::INVALID,
                 },
             );
             let m = convex_convex_manifold(&a, &box_body).expect("hull касается куба");

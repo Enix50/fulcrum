@@ -4,8 +4,8 @@
 //! `FALLING_GOLDEN` — защита от незаметной смены битов интеграции/состояния.
 //! Cross-platform инвариант обеспечен целочисленностью (см. determinism_golden).
 
-use fulcrum::{AABox, BodyCreationSettings, BodyId, MotionType, PhysicsSystem, Vec3};
-use fulcrum::{FIXED_DT_RAW, Fixed, MAX_CATCHUP_TICKS};
+use fulcrum::{BodyCreationSettings, BodyId, BoxShape, CollisionGroup, MotionType, PhysicsSystem, Quat, Vec3};
+use fulcrum::{FIXED_DT, Fixed, MAX_CATCHUP_TICKS};
 
 /// Детерминированный LCG вместо рандома — сцена воспроизводима бит-в-бит.
 struct Lcg(u64);
@@ -31,9 +31,13 @@ fn make_world(seed: u64, gravity: bool) -> (PhysicsSystem, Vec<BodyId>) {
 		let id = world.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			position: pos,
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
 			mass: Fixed::ONE,
-			bounds: AABox::from_center_half_extent(Vec3::zero(), Vec3::splat(Fixed::from_f64(0.5))),
-			..Default::default()
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+			shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
 		});
 		ids.push(id);
 	}
@@ -41,10 +45,11 @@ fn make_world(seed: u64, gravity: bool) -> (PhysicsSystem, Vec<BodyId>) {
 }
 
 const STEPS: usize = 600;
-/// Перепечён после перехода к sphere-tracking сна Jolt (состояние включает
-/// три сферы покоя) и пробуждения с speculative-зазором.
-/// Пересчитывать можно только при осознанном изменении формата/физики.
-const FALLING_GOLDEN: u64 = 11836121425432947984;
+/// Physics-golden версии 2: перепечатан после удаления `Option<Shape>` —
+/// безформенные тела Фазы 1 заменены явными `BoxShape` по тем же bounds.
+/// При осознанной смене физики перепечатывается вместе с версией и записью
+/// в docs/PLAN.md; два прогона обязаны совпадать всегда.
+const FALLING_GOLDEN: u64 = 12794424453598389548;
 
 fn run_chain(gravity: bool) -> Vec<u64> {
 	let (mut world, _) = make_world(0xC0FFEE, gravity);
@@ -101,9 +106,13 @@ fn bodies_fall_asleep_without_disturbance() {
 		ids.push(world.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			position: pos,
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
 			mass: Fixed::ONE,
-			bounds: AABox::from_center_half_extent(Vec3::zero(), Vec3::splat(Fixed::from_f64(0.5))),
-			..Default::default()
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+			shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
 		}));
 	}
 	for _ in 0..180 {
@@ -121,9 +130,13 @@ fn broadphase_reports_overlaps_only() {
 		world.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			position: Vec3::new(Fixed::from_f64(x), Fixed::ZERO, Fixed::ZERO),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
 			mass: Fixed::ONE,
-			bounds: AABox::from_center_half_extent(Vec3::zero(), Vec3::splat(Fixed::ONE)),
-			..Default::default()
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+			shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
 		})
 	};
 	mk(&mut world, 0.0);
@@ -139,13 +152,13 @@ fn broadphase_reports_overlaps_only() {
 #[test]
 fn accumulator_catches_up_and_caps_after_freeze() {
 	let mut world = PhysicsSystem::new();
-	let half_tick = Fixed::from_raw(FIXED_DT_RAW / 2);
+	let half_tick = Fixed::from_raw(FIXED_DT.raw() / 2);
 
 	assert_eq!(world.advance(half_tick), 0);
-	assert_eq!(world.advance(Fixed::from_raw(FIXED_DT_RAW / 2 + 1)), 1);
+	assert_eq!(world.advance(Fixed::from_raw(FIXED_DT.raw() / 2 + 1)), 1);
 
 	// Фриз на 60 тиков: делаем не больше MAX_CATCHUP_TICKS, хвост отбрасываем.
-	let freeze = Fixed::from_raw(FIXED_DT_RAW * 60);
+	let freeze = Fixed::from_raw(FIXED_DT.raw() * 60);
 	assert_eq!(world.advance(freeze), MAX_CATCHUP_TICKS);
 	assert_eq!(world.advance(half_tick), 0, "хвост после фриза не должен тикать снова");
 }

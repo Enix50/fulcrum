@@ -18,14 +18,25 @@ fn sign(v: Fixed) -> Fixed {
 }
 
 pub fn sphere_box_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
+    sphere_box_manifold_with_margin(a, b, Fixed::ZERO)
+}
+
+/// Вариант для speculative contacts: early-out расширяется на `max_separation`,
+/// а отрицательная `penetration` означает зазор до поверхности.
+pub fn sphere_box_manifold_with_margin(
+    a: &Body,
+    b: &Body,
+    max_separation: Fixed,
+) -> Option<ContactManifold> {
     let r = sphere_radius(a)?;
+    let separation_limit = r + max_separation;
     let half = box_half(b);
     // В локальные оси box: COM формы совпадает с origin тела.
     let local = b.rotation.conjugate().rotate_vec3(a.position - b.position);
     let closest = Vec3::new(clamp(local.x, half.x), clamp(local.y, half.y), clamp(local.z, half.z));
     let delta = local - closest;
     let d2 = delta.length_squared();
-    if d2 > r * r {
+    if d2 > separation_limit * separation_limit {
         return None;
     }
 
@@ -69,6 +80,8 @@ pub fn sphere_box_manifold(a: &Body, b: &Body) -> Option<ContactManifold> {
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
     use super::*;
     use crate::body::{BodyCreationSettings, BodyId, MotionType};
     use crate::shapes::{BoxShape, SphereShape};
@@ -80,8 +93,12 @@ mod tests {
                 motion_type: MotionType::Dynamic,
                 position: pos,
                 mass: Fixed::ONE,
-                shape: Some(shape),
-                ..Default::default()
+                shape: shape,
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }

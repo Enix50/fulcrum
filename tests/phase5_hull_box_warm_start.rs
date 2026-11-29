@@ -3,6 +3,7 @@
 //! рычагу, и пара рывками разбрасывала тела. Импульс ищется по локальным
 //! координатам точек (как в Jolt), поэтому после касания покой не нарушается.
 
+use fulcrum::CollisionGroup;
 use fulcrum::recorder::{SaveState, StateRecorder};
 use fulcrum::{
 	BodyCreationSettings, BodyId, BoxShape, ConvexHullShape, Fixed, MotionType, PhysicsSystem,
@@ -25,15 +26,26 @@ fn scene() -> (PhysicsSystem, BodyId, BodyId) {
 	let mut w = PhysicsSystem::new();
 	w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Static,
-		shape: Some(PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into()),
-		..Default::default()
+		shape: PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into(),
+		position: Vec3::zero(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		mass: Fixed::ONE,
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	for x in [-3.0, -1.5, 1.5, 3.0] {
 		w.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Static,
 			position: Vec3::new(Fixed::from_f64(x), Fixed::ONE, Fixed::ZERO),
-			shape: Some(BoxShape::new(Vec3::splat(Fixed::HALF)).into()),
-			..Default::default()
+			shape: BoxShape::new(Vec3::splat(Fixed::HALF)).into(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			mass: Fixed::ONE,
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		});
 	}
 	let hull_id = w.create_body(&BodyCreationSettings {
@@ -42,15 +54,22 @@ fn scene() -> (PhysicsSystem, BodyId, BodyId) {
 		rotation: Quat::from_axis_angle(
 			Vec3::new(Fixed::ZERO, Fixed::ZERO, Fixed::ONE), Fixed::from_f64(0.3)),
 		mass: Fixed::ONE,
-		shape: Some(hull().into()),
-		..Default::default()
+		shape: hull().into(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let box_id = w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(Fixed::from_f64(0.35), Fixed::from_int(5), Fixed::ZERO),
 		mass: Fixed::ONE,
-		shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.4))).into()),
-		..Default::default()
+		shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.4))).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	(w, hull_id, box_id)
 }

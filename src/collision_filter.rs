@@ -15,8 +15,8 @@ pub trait ObjectLayerPairFilter {
     fn should_collide(&self, a: u16, b: u16) -> bool;
 }
 
-/// Разрешает все пары. Это состояние по умолчанию: старые golden-цепочки
-/// исходят из мира без фильтрации.
+/// Разрешает все пары. Это Jolt-совместимый default: сцена без явной
+/// фильтрации, а не попытка сохранить старые хеши.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct AcceptAllObjectLayerPairFilter;
 

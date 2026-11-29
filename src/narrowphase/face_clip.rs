@@ -48,7 +48,7 @@ fn dedupe(points: Vec<Vec3>) -> Vec<Vec3> {
 /// на A). Порядок вершин CCW снаружи; у Jolt ровно 4 вершины.
 fn box_face(body: &Body, n: Vec3) -> Vec<Vec3> {
 	let h = match body.shape {
-		Some(Shape::Box(b)) => b.half_extents,
+		Shape::Box(b) => b.half_extents,
 		_ => return Vec::new(),
 	};
 	let local_n = to_local_dir(body, n);
@@ -142,7 +142,7 @@ fn sort_ccw(points: &mut [Vec3], outward: Vec3) {
 /// многоугольник, развёрнутый CCW относительно наружной нормали.
 fn hull_face(body: &Body, n: Vec3) -> Vec<Vec3> {
 	let hull = match body.shape {
-		Some(Shape::ConvexHull(h)) => h,
+		Shape::ConvexHull(h) => h,
 		_ => return Vec::new(),
 	};
 	let world: Vec<Vec3> = hull.points().iter().map(|p| to_world(body, *p)).collect();
@@ -365,8 +365,9 @@ pub fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3
 	}
 	// Jolt сохраняет точки и с отрицательным проникновением (speculative
 	// contact) вплоть до `mSpeculativeContactDistance + mManifoldTolerance`.
-	// Солверу нужен неотрицательный depth, поэтому отрицательный обрезаем:
-	// скорости всё равно хватает, чтобы удержать тело на опоре.
+	// Солвер уже умеет отрицательный depth, но этот путь пока обрезает его в
+	// ноль: распространение speculative на hull/box — отдельный срез с
+	// перепечаткой physics-golden, а не запрет на улучшение.
 	let mut points: Vec<ContactPoint> = Vec::with_capacity(clipped.len());
 	for p in clipped {
 		let distance = (p - origin).dot(plane_normal) / denom;
@@ -380,6 +381,8 @@ pub fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3
 		points.push(ContactPoint::new(p, penetration.max(Fixed::ZERO)));
 	}
 	if points.is_empty() {
+		// Кандидат на проверку `on_box_face`, как в gjk_epa: пока fallback
+		// сохранён, чтобы не менять demo/hull-сцены вне текущего среза.
 		return single();
 	}
 	prune(&mut points, a.position, n);
@@ -388,6 +391,7 @@ pub fn hull_box_points(a: &Body, b: &Body, n: Vec3, depth: Fixed, fallback: Vec3
 
 #[cfg(test)]
 mod tests {
+    use crate::collision_filter::CollisionGroup;
 	use super::*;
 	use crate::body::{BodyCreationSettings, BodyId, MotionType};
 	use crate::shapes::{BoxShape, ConvexHullShape};
@@ -400,8 +404,11 @@ mod tests {
 				position,
 				rotation,
 				mass: Fixed::ONE,
-				shape: Some(shape),
-				..Default::default()
+				shape,
+				linear_velocity: Vec3::zero(),
+				angular_velocity: Vec3::zero(),
+				object_layer: 0,
+				collision_group: CollisionGroup::INVALID,
 			},
 		)
 	}

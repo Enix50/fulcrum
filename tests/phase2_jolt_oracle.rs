@@ -2,6 +2,8 @@
 //! Источник — `jolt-ffi` (Jolt PhysicsSystem::Update, dt = 1/60, Rocket blast default settings).
 //! f64 в тесте — эталон сравнения, а не второй бэкенд движка.
 
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{BodyCreationSettings, BoxShape, Fixed, MotionType, PhysicsSystem, Vec3};
 
 /// Jolt: свободное падение ящика 1×1×1 из y = 1, гравитация −9.81, затухание 0.05.
@@ -26,20 +28,30 @@ fn falling_box(with_ground: bool) -> (PhysicsSystem, fulcrum::BodyId) {
         let ground = world.create_body(&BodyCreationSettings {
             motion_type: MotionType::Static,
             position: Vec3::new(Fixed::ZERO, Fixed::from_f64(-1.0), Fixed::ZERO),
-            shape: Some(BoxShape::new(Vec3::new(
+            shape: BoxShape::new(Vec3::new(
                 Fixed::from_int(6),
                 Fixed::from_f64(0.5),
                 Fixed::from_int(6),
-            )).into()),
-            ..Default::default()
+            )).into(),
+            rotation: Quat::identity(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
+            mass: Fixed::ONE,
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
         });
         let _ = ground;
     }
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::ZERO, Fixed::ONE, Fixed::ZERO),
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into()),
-        ..Default::default()
+        shape: BoxShape::new(Vec3::splat(Fixed::from_f64(0.5))).into(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
     (world, id)
 }

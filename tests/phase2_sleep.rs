@@ -1,15 +1,18 @@
 //! Фаза 2: сон по control-сферам Jolt и пробуждение по контактам.
 
-use fulcrum::{AABox, BodyCreationSettings, Fixed, MotionType, PhysicsSystem, Vec3};
+use fulcrum::{BodyCreationSettings, BoxShape, CollisionGroup, Fixed, MotionType, PhysicsSystem, Quat, Vec3};
 
 fn body(world: &mut PhysicsSystem, x: f64, vx: f64, half: Vec3) -> fulcrum::BodyId {
     world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::from_f64(x), Fixed::ZERO, Fixed::ZERO),
+        rotation: Quat::identity(),
         linear_velocity: Vec3::new(Fixed::from_f64(vx), Fixed::ZERO, Fixed::ZERO),
+        angular_velocity: Vec3::zero(),
         mass: Fixed::ONE,
-        bounds: AABox::from_center_half_extent(Vec3::zero(), half),
-        ..Default::default()
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
+        shape: BoxShape::new(half).into(),
     })
 }
 
@@ -47,13 +50,17 @@ fn spinning_long_body_does_not_sleep() {
     let id = world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Dynamic,
         position: Vec3::zero(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
         angular_velocity: Vec3::new(Fixed::ZERO, Fixed::ZERO, Fixed::ONE),
         mass: Fixed::ONE,
-        bounds: AABox::from_center_half_extent(
-            Vec3::zero(),
-            Vec3::new(Fixed::from_int(2), Fixed::from_f64(0.2), Fixed::from_f64(0.2)),
-        ),
-        ..Default::default()
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
+        shape: BoxShape::new(Vec3::new(
+            Fixed::from_int(2),
+            Fixed::from_f64(0.2),
+            Fixed::from_f64(0.2),
+        )).into(),
     });
     for _ in 0..120 {
         world.step();

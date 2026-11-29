@@ -1,6 +1,7 @@
 //! Фаза 4: общий support-путь для капсул. Аналитические fast-path кубов
 //! и сфер не должны влиять на их golden-хеши (проверяются другими тестами).
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
     BodyCreationSettings, BodyId, BoxShape, CapsuleShape, Fixed, MotionType, PhysicsSystem,
     PlaneShape, Quat, Shape, ShapeType, SphereShape, Vec3,
@@ -11,8 +12,12 @@ fn add(world: &mut PhysicsSystem, motion: MotionType, y: f64, shape: Shape) -> B
         motion_type: motion,
         position: Vec3::new(Fixed::ZERO, Fixed::from_f64(y), Fixed::ZERO),
         mass: if motion == MotionType::Dynamic { Fixed::ONE } else { Fixed::ZERO },
-        shape: Some(shape),
-        ..Default::default()
+        shape: shape,
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -33,8 +38,12 @@ fn capsule_at(world: &mut PhysicsSystem, x: f64, y: f64) -> BodyId {
         motion_type: MotionType::Dynamic,
         position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(y), Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(CapsuleShape::new(Fixed::HALF, Fixed::HALF).into()),
-        ..Default::default()
+        shape: CapsuleShape::new(Fixed::HALF, Fixed::HALF).into(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -48,8 +57,11 @@ fn capsule_log(world: &mut PhysicsSystem, y: f64, z: f64) -> BodyId {
             Fixed::from_f64(core::f64::consts::FRAC_PI_2),
         ),
         mass: Fixed::ONE,
-        shape: Some(CapsuleShape::new(Fixed::HALF, Fixed::HALF).into()),
-        ..Default::default()
+        shape: CapsuleShape::new(Fixed::HALF, Fixed::HALF).into(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -81,8 +93,8 @@ fn dispatch_covers_every_capsule_pair() {
     ];
     for (ta, tb, a, b) in pairs {
         let (ba, bb) = (world.bodies.get(a), world.bodies.get(b));
-        assert_eq!(ba.shape.unwrap().shape_type(), ta);
-        assert_eq!(bb.shape.unwrap().shape_type(), tb);
+        assert_eq!(ba.shape.shape_type(), ta);
+        assert_eq!(bb.shape.shape_type(), tb);
         let m = world
             .dispatch
             .collide(ba, bb)

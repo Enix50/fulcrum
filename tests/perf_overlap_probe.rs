@@ -2,6 +2,8 @@
 //! Замеряем время каждого вызова advance(FIXED_DT) для разных пар форм.
 //! Тест печатает метрики и не падает по времени — это зонд, не acceptance-тест.
 
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{
     BodyCreationSettings, BodyId, BoxShape, CapsuleShape, Fixed, MotionType, PhysicsSystem, Shape,
     SphereShape, Vec3, FIXED_DT,
@@ -16,8 +18,12 @@ fn spawn(world: &mut PhysicsSystem, shape: Shape) -> BodyId {
         // Та же точка, что и в демо: все тела появляются друг в друге.
         position: Vec3::new(Fixed::ZERO, Fixed::from_int(10), Fixed::ZERO),
         mass: Fixed::ONE,
-        shape: Some(shape),
-        ..Default::default()
+        shape: shape,
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 

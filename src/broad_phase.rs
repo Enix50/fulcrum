@@ -4,7 +4,8 @@
 //! Дерево строится заново из текущих bounds по запросу (v1, без инкрементальных
 //! UpdatePrepare/UpdateFinalize — они придут вместе с job-графом Фазы 8).
 //! API фасада не меняется: наружу тот же отсортированный список пар, что и у
-//! O(n²)-версии, поэтому golden-цепочки остаются бит-в-бит.
+//! O(n²)-версии. Это доказательная эквивалентность двух путей, а не догма о
+//! неизменности physics-golden.
 
 use crate::aabox::AABox;
 use crate::body::{Body, BodyId};
@@ -268,6 +269,9 @@ impl Default for BroadPhase {
 mod tests {
     use super::*;
     use crate::body::{BodyCreationSettings, MotionType};
+    use crate::collision_filter::CollisionGroup;
+    use crate::quat::Quat;
+    use crate::shapes::BoxShape;
 
     fn body_at(id: u32, x: f64, y: f64, z: f64, static_body: bool) -> Body {
         Body::new(
@@ -276,8 +280,12 @@ mod tests {
                 motion_type: if static_body { MotionType::Static } else { MotionType::Dynamic },
                 position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(y), Fixed::from_f64(z)),
                 mass: Fixed::ONE,
-                bounds: AABox::from_center_half_extent(Vec3::zero(), Vec3::splat(Fixed::ONE)),
-                ..Default::default()
+                rotation: Quat::identity(),
+                linear_velocity: Vec3::zero(),
+                angular_velocity: Vec3::zero(),
+                shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+                object_layer: 0,
+                collision_group: CollisionGroup::INVALID,
             },
         )
     }

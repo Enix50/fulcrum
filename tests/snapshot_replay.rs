@@ -28,8 +28,8 @@
 
 use fulcrum::recorder::{SaveState, StateRecorder};
 use fulcrum::{
-	BodyCreationSettings, BoxShape, CapsuleShape, CompoundChild, ConvexHullShape, Fixed,
-	PhysicsSystem, PlaneShape, Quat, Shape, SphereShape, Vec3,
+	BodyCreationSettings, BoxShape, CapsuleShape, CollisionGroup, CompoundChild, ConvexHullShape,
+	Fixed, MotionType, PhysicsSystem, PlaneShape, Quat, Shape, SphereShape, Vec3,
 };
 
 const MAGIC: &[u8; 12] = b"FULCRUM_SNAP";
@@ -125,12 +125,24 @@ fn replay(
 ) -> (u64, Vec<(usize, Vec3, Fixed, Fixed)>) {
 	let mut w = PhysicsSystem::new();
 	for spec in shapes {
+		// Тег 0 в снимке означал «нет формы»: нулевой box сохраняет те же
+		// нулевые локальные bounds и не добавляет геометрии в сцену реплея.
 		let shape = match spec {
-			None => None,
-			Some(ShapeSpec::Plain(s)) => Some(*s),
-			Some(ShapeSpec::Compound(children)) => Some(w.create_static_compound(children).into()),
+			None => BoxShape::new(Vec3::zero()).into(),
+			Some(ShapeSpec::Plain(s)) => *s,
+			Some(ShapeSpec::Compound(children)) => w.create_static_compound(children).into(),
 		};
-		w.create_body(&BodyCreationSettings { shape, ..Default::default() });
+		w.create_body(&BodyCreationSettings {
+			motion_type: MotionType::Static,
+			position: Vec3::zero(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			mass: Fixed::ONE,
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
+			shape,
+		});
 	}
 	let mut recorder = StateRecorder::with_capacity(state.len());
 	recorder.write_bytes(state);

@@ -2,6 +2,8 @@
 //! Broad phase пока O(n²) (Фаза 5 заменит его quadtree), поэтому сцена
 //! намеренно не делает 600 тиков — проверяем устойчивость и детерминизм.
 
+use fulcrum::Quat;
+use fulcrum::CollisionGroup;
 use fulcrum::{
     BodyCreationSettings, BoxShape, Fixed, MotionType, PhysicsSystem, PlaneShape, SphereShape, Vec3,
 };
@@ -14,8 +16,14 @@ fn rain() -> (PhysicsSystem, Vec<fulcrum::BodyId>) {
     let mut world = PhysicsSystem::new();
     world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Static,
-        shape: Some(PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into()),
-        ..Default::default()
+        shape: PlaneShape::ground(Fixed::ZERO, Fixed::from_int(100)).into(),
+        position: Vec3::zero(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
     let mut ids = Vec::new();
     for row in 0..ROWS {
@@ -30,8 +38,12 @@ fn rain() -> (PhysicsSystem, Vec<fulcrum::BodyId>) {
                     motion_type: MotionType::Dynamic,
                     position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(y), Fixed::from_f64(z)),
                     mass: Fixed::ONE,
-                    shape: Some(shape),
-                    ..Default::default()
+                    shape: shape,
+                    rotation: Quat::identity(),
+                    linear_velocity: Vec3::zero(),
+                    angular_velocity: Vec3::zero(),
+                    object_layer: 0,
+                    collision_group: CollisionGroup::INVALID,
                 }));
             }
         }

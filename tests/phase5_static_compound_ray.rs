@@ -3,6 +3,7 @@
 //! в AABB, поэтому `AnyHitCollector` получает ближайшую под-форму, а не первую
 //! в порядке вставки.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
     AnyHitCollector, BodyCreationSettings, BoxShape, ClosestHitCollector, CompoundChild, Fixed,
     MotionType, PhysicsSystem, Quat, Ray, StaticCompoundStore, SubShapeId, Vec3,
@@ -23,8 +24,12 @@ fn compound_world(children: &[CompoundChild], position: Vec3, rotation: Quat) ->
         motion_type: MotionType::Static,
         position,
         rotation,
-        shape: Some(handle.into()),
-        ..Default::default()
+        shape: handle.into(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
     world
 }
@@ -90,8 +95,12 @@ fn compound_ray_follows_parent_transform() {
         motion_type: MotionType::Static,
         position: standalone_position,
         rotation: standalone_rotation,
-        shape: Some(child.shape),
-        ..Default::default()
+        shape: child.shape,
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
     let mut via_compound = ClosestHitCollector::default();
     assert!(world.cast_ray(ray, &mut via_compound));

@@ -2,8 +2,12 @@
 //! монотонные индексы, freelist. Индекс тела — его позиция в массиве
 //! (Jolt: mBodyID предсказуем, указатели не храним).
 
-use crate::body::{Body, BodyCreationSettings, BodyId};
+use crate::body::{Body, BodyCreationSettings, BodyId, MotionType};
+use crate::collision_filter::CollisionGroup;
+use crate::prim::Fixed;
+use crate::quat::Quat;
 use crate::recorder::{SaveState, StateError, StateRecorder};
+use crate::vec3::Vec3;
 
 struct Slot {
     generation: u8,
@@ -130,7 +134,7 @@ impl SaveState for BodyManager {
         let shapes: Vec<_> = self
             .slots
             .iter()
-            .map(|slot| slot.body.as_ref().and_then(|body| body.shape))
+            .map(|slot| slot.body.as_ref().map(|body| body.shape))
             .collect();
         self.slots.clear();
         self.free.clear();
@@ -140,10 +144,24 @@ impl SaveState for BodyManager {
             let body = if has_body {
                 // Форма — статическая конфигурация сцены: берём её из уже
                 // созданного тела в том же слоте (снимок её не хранит).
-                let shape = shapes.get(index).copied().flatten();
+                let shape = shapes
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .expect("снимок: нет формы для тела в слоте");
                 let mut body = Body::new(
                     BodyId::new(index as u32, generation),
-                    &BodyCreationSettings { shape, ..Default::default() },
+                    &BodyCreationSettings {
+                        motion_type: MotionType::Static,
+                        position: Vec3::zero(),
+                        rotation: Quat::identity(),
+                        linear_velocity: Vec3::zero(),
+                        angular_velocity: Vec3::zero(),
+                        mass: Fixed::ONE,
+                        shape,
+                        object_layer: 0,
+                        collision_group: CollisionGroup::INVALID,
+                    },
                 );
                 body.restore_state(recorder)?;
                 Some(body)
@@ -163,14 +181,19 @@ impl SaveState for BodyManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::MotionType;
-    use crate::prim::Fixed;
+    use crate::shapes::BoxShape;
 
     fn settings() -> BodyCreationSettings {
         BodyCreationSettings {
             motion_type: MotionType::Dynamic,
+            position: Vec3::zero(),
+            rotation: Quat::identity(),
+            linear_velocity: Vec3::zero(),
+            angular_velocity: Vec3::zero(),
             mass: Fixed::ONE,
-            ..Default::default()
+            shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+            object_layer: 0,
+            collision_group: CollisionGroup::INVALID,
         }
     }
 

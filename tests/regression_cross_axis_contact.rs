@@ -3,6 +3,7 @@
 //! фиктивное проникновение ~2 м и боковой импульс ~2.4, который выбрасывает
 //! падающий куб со стопки.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
     BodyCreationSettings, BoxShape, Fixed, MotionType, PhysicsSystem, PlaneShape, Quat, Vec3,
 };
@@ -13,8 +14,11 @@ fn add(world: &mut PhysicsSystem, motion: MotionType, x: f64, y: f64) -> fulcrum
         position: Vec3::new(Fixed::from_f64(x), Fixed::from_f64(y), Fixed::ZERO),
         rotation: Quat::identity(),
         mass: Fixed::ONE,
-        shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
-        ..Default::default()
+        shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     })
 }
 
@@ -23,8 +27,14 @@ fn falling_cube_stays_on_stack() {
     let mut world = PhysicsSystem::new();
     world.create_body(&BodyCreationSettings {
         motion_type: MotionType::Static,
-        shape: Some(PlaneShape::ground(Fixed::ONE, Fixed::from_int(100)).into()),
-        ..Default::default()
+        shape: PlaneShape::ground(Fixed::ONE, Fixed::from_int(100)).into(),
+        position: Vec3::zero(),
+        rotation: Quat::identity(),
+        linear_velocity: Vec3::zero(),
+        angular_velocity: Vec3::zero(),
+        mass: Fixed::ONE,
+        object_layer: 0,
+        collision_group: CollisionGroup::INVALID,
     });
     let left = add(&mut world, MotionType::Dynamic, -1.0, 2.0);
     let right = add(&mut world, MotionType::Dynamic, 1.0, 2.0);

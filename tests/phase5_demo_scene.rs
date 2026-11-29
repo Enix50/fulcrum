@@ -4,6 +4,7 @@
 //! контакт hull/sphere; текущая (`hull_z = 0.5`, второй куб на z=3) — на
 //! general-контакт hull/box, который раскачивал оболочку между опорами.
 
+use fulcrum::CollisionGroup;
 use fulcrum::{
 	BodyCreationSettings, BodyId, BoxShape, ConvexHullShape, MotionType, PhysicsSystem, PlaneShape,
 	Quat, SphereShape, Vec3,
@@ -27,39 +28,60 @@ fn demo_world(second_box_z: Fixed, hull_z: Fixed) -> (PhysicsSystem, Vec<BodyId>
 	ids.push(w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Static,
 		position: Vec3::zero(),
-		shape: Some(PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into()),
-		..Default::default()
+		shape: PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		mass: Fixed::ONE,
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	}));
 	let quarter = const { Fixed::from_f64(0.25) };
 	ids.push(w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(Fixed::ZERO, Fixed::from_int(2), Fixed::ZERO),
 		mass: Fixed::ONE,
-		shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
-		..Default::default()
+		shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	}));
 	ids.push(w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(quarter, Fixed::from_int(10), second_box_z),
 		mass: Fixed::ONE,
-		shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
-		..Default::default()
+		shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	}));
 	for (x, y, z) in [(-4, 7, 0), (4, 9, 3), (0, 14, -3)] {
 		ids.push(w.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Dynamic,
 			position: Vec3::new(Fixed::from_int(x), Fixed::from_int(y), Fixed::from_int(z)),
 			mass: Fixed::ONE,
-			shape: Some(SphereShape::new(Fixed::ONE).into()),
-			..Default::default()
+			shape: SphereShape::new(Fixed::ONE).into(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		}));
 	}
 	ids.push(w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Dynamic,
 		position: Vec3::new(Fixed::ZERO, Fixed::from_int(6), hull_z),
 		mass: Fixed::ONE,
-		shape: Some(hull().into()),
-		..Default::default()
+		shape: hull().into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	}));
 	(w, ids)
 }
@@ -156,16 +178,26 @@ fn hull_on_two_supports_settles_instead_of_falling_through() {
 	w.create_body(&BodyCreationSettings {
 		motion_type: MotionType::Static,
 		position: Vec3::zero(),
-		shape: Some(PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into()),
-		..Default::default()
+		shape: PlaneShape::ground(Fixed::ONE, Fixed::from_int(10)).into(),
+		rotation: Quat::identity(),
+		linear_velocity: Vec3::zero(),
+		angular_velocity: Vec3::zero(),
+		mass: Fixed::ONE,
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let mut boxes = Vec::new();
 	for z in [Fixed::ZERO, Fixed::from_int(3)] {
 		boxes.push(w.create_body(&BodyCreationSettings {
 			motion_type: MotionType::Static,
 			position: Vec3::new(Fixed::ZERO, Fixed::from_int(2), z),
-			shape: Some(BoxShape::new(Vec3::splat(Fixed::ONE)).into()),
-			..Default::default()
+			shape: BoxShape::new(Vec3::splat(Fixed::ONE)).into(),
+			rotation: Quat::identity(),
+			linear_velocity: Vec3::zero(),
+			angular_velocity: Vec3::zero(),
+			mass: Fixed::ONE,
+			object_layer: 0,
+			collision_group: CollisionGroup::INVALID,
 		}));
 	}
 	let h = w.create_body(&BodyCreationSettings {
@@ -174,8 +206,10 @@ fn hull_on_two_supports_settles_instead_of_falling_through() {
 		rotation: Quat::from_axis_angle(Vec3::axis_y(), Fixed::from_f64(std::f64::consts::FRAC_PI_2)),
 		angular_velocity: Vec3::new(Fixed::from_f64(0.2), Fixed::ZERO, Fixed::ZERO),
 		mass: Fixed::ONE,
-		shape: Some(hull().into()),
-		..Default::default()
+		shape: hull().into(),
+		linear_velocity: Vec3::zero(),
+		object_layer: 0,
+		collision_group: CollisionGroup::INVALID,
 	});
 	let mut min_y = Fixed::from_int(100);
 	let mut late_v = Fixed::ZERO;
